@@ -70,9 +70,9 @@ The node_exporter inventory group includes bastion, pxc, flowerca and monitoring
 Targets use inventory names as the instance label, so addresses can change
 without renaming the monitored node.
 
-SSH reaches bastion through its public IP. Its separate node_exporter_address
+SSH reaches bastion through its public IP and port read from state (`797` by default). Its separate node_exporter_address
 comes from the bastion_private_ip OpenTofu output. All other exporters default
-to ansible_host, which is already a private IP. The generator reads five named
+to ansible_host, which is already a private IP. The generator reads six named
 outputs and validates the extra bastion address without requiring a second
 known_hosts entry for it: SSH still connects to the public address. CI uses a temporary, initially empty
 known_hosts with accept-new; local pinned mode remains the default.

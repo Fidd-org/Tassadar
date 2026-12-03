@@ -16,10 +16,45 @@ Ansible connects to private VM addresses through the bastion. Inventory is
 generated from state automatically. Grafana, Prometheus and exporters use
 private addresses; access the UI through an SSH tunnel.
 
+Standard Droplets retain public networking alongside the VPC interface. Cloud
+Firewalls restrict SSH on internal VMs to the bastion; FlowerCA still has the
+existing public HTTPS rule. The bastion is an SSH proxy, not an internet gateway.
+Outbound TCP/UDP is limited to these connections:
+
+| Source | Destination | Destination ports |
+| --- | --- | --- |
+| All VMs | Internet | TCP 80/443 (packages/downloads), TCP/UDP 53 (DNS), UDP 123 (NTP) |
+| Bastion | Other VMs | TCP 22; PXC 3306, Prometheus 9090 and Grafana 3000 for tunnels |
+| PXC | PXC peers | TCP 4444, 4567–4568; UDP 4567 |
+| Prometheus | All VMs / PXC | TCP 9100 / TCP 9104 |
+| Grafana | Prometheus | TCP 9090 |
+| FlowerCA | PXC | TCP 3306, reserved for the application |
+
+Internal destinations use role tags; services connect over private addresses.
+Replies to allowed connections do not need broad outbound port ranges. Common
+TCP/UDP rules exclude RFC1918, loopback, link-local/metadata, CGNAT, multicast and
+IPv6 local ranges; internal access uses the explicit role rules. ICMP remains
+allowed for diagnostics/network errors. External destinations on the listed
+ports are still broad: this is not a trusted repository, DNS/NTP server or domain
+allowlist. Standard Droplets use DigitalOcean's public DNS resolvers; a custom
+private resolver needs an explicit rule. No NAT/proxy is provisioned.
+
 Cloud-init creates an `ansible` SSH account on new VMs and disables direct root,
 password and keyboard-interactive SSH login. Service playbooks use sudo through
 `become: true`. The account has passwordless administrative sudo, so protect its
 SSH key as a root credential. No additional GitHub Secret is needed.
+The bastion uses SSH port `797` by default; internal VMs use `22`. Override only
+its port through `INFRA_BASTION_SSH_PORT` in GitHub or `bastion_ssh_port` locally.
+Inventory reads the port from state for both direct access and ProxyJump.
+The bastion limits unauthenticated SSH with `LoginGraceTime 30`, `MaxAuthTries 3`
+and `MaxStartups 20:30:60`. This reduces resource exposure and bot noise; changing
+the port does not provide DDoS protection. Ansible installs Fail2ban only on the
+bastion: 5 recognized SSH failure events in 10 minutes trigger a 15-minute ban on
+its configured SSH port. A separate jail bans after one authentication-exhaustion
+event (`MaxAuthTries 3`), covering multiple rejected keys in one connection.
+Failure events are log messages, not a count of all keys offered by a client.
+Bastion SSH uses `LogLevel VERBOSE` to include available key-failure events. Fail2ban reads the systemd journal and uses nftables; valid
+public-key logins are not failures. Internal nodes do not get Fail2ban.
 
 PXC uses native VM packages. Its deploy operation initializes three new nodes or verifies an
 already healthy cluster without bootstrapping it again. A partial cluster or
@@ -63,6 +98,7 @@ installer does not safely escape these characters during initialization.
 | `INFRA_SSH_PUBLIC_KEY` | Full single-line public key registered in DigitalOcean |
 | `INFRA_REGION` | Optional; defaults to `fra1` |
 | `INFRA_PROJECT_ID` | Optional existing project UUID; empty uses the default project |
+| `INFRA_BASTION_SSH_PORT` | Optional bastion SSH port; defaults to `797`, integer 1–65535 except `22`, DNS port `53` and exporter port `9100` |
 | `INFRA_ADMIN_CIDR` | Optional SSH source CIDR; defaults to `0.0.0.0/0` with key-only login |
 
 CI accepts SSH server keys on first connection in each run (`accept-new`).
@@ -73,7 +109,8 @@ No manual IP addresses or `ANSIBLE_KNOWN_HOSTS` Secret are required.
 `Validate code` runs on pull requests and pushes to `master`. It checks OpenTofu
 format/configuration, parses Ansible source YAML and syntax-checks playbooks.
 ShellCheck analyzes shell scripts; Actionlint checks workflows and inline shell;
-Zizmor checks workflow security offline. Each check has a separate job.
+Zizmor checks workflow security offline. Gitleaks scans committed history for
+secrets; Trivy checks public Terraform configuration. Each has a separate job.
 Zizmor's standard (`regular`) findings block validation; additional `auditor`
 findings are printed for review. The run Summary groups findings by rule, with
 counts, affected files and links to lines; full diagnostics remain in the step
@@ -82,6 +119,27 @@ the job. Existing Secrets-without-Environment warnings in deployment workflows
 remain open; a green validation does not mean those access protections are configured.
 It uses no production secrets, state backend, cloud plan/apply or SSH connections.
 These are source checks; they do not verify deployment or recovery on real VMs.
+
+Gitleaks requires a full checkout and scans history reachable from `HEAD`, including
+secrets deleted by later commits. Any finding fails the check. Public logs and
+Summary contain only rule, file, line and commit metadata; secret values and source
+snippets are withheld. The scan detects leaks after push; it does not revoke tokens.
+
+Trivy uses the checks embedded in its pinned binary, an isolated source snapshot
+and synthetic inputs matching the default public bastion CIDR. Local tfvars,
+state, credentials and downloaded checks are not used. HIGH/CRITICAL findings
+fail; lower severities remain visible. Parser warnings and absent DigitalOcean
+check results also fail. Provider-level PASS results may include absent resource
+types; this is not proof that every resource is covered. The existing Spaces bucket,
+Ansible runtime and installed VM packages are outside this scan.
+
+The current Trivy scan reports **7 blocking findings**: public bastion SSH,
+public FlowerCA HTTPS and five unrestricted ICMP outbound rules. The scanner
+groups dynamic rules by source location; this count is not a count of individual
+allowed connections. Broad external HTTP(S)/DNS/NTP
+ranges remain a policy limitation even when this scanner does not flag them.
+The remaining findings are visible without exclusions. Review those accepted
+access requirements before expecting a green Trivy job.
 
 To repeat locally with OpenTofu and the pinned Ansible runtime installed:
 
@@ -99,12 +157,14 @@ For local analysis on Linux x86_64, use an owned temporary directory:
 
 ```bash
 export RUNNER_TEMP="$(mktemp -d)"
-for tool in shellcheck actionlint zizmor; do
+for tool in shellcheck actionlint zizmor gitleaks trivy; do
   bash .github/scripts/install-analysis-tool.sh "$tool"
 done
 for tool in shellcheck actionlint zizmor; do
   bash .github/scripts/validate-analysis.sh "$tool"
 done
+bash .github/scripts/validate-secrets.sh
+bash .github/scripts/validate-iac-security.sh
 ```
 
 ## Deploy from GitHub
@@ -133,14 +193,20 @@ token, Spaces credentials and public-key Variable; no private SSH key or
 service passwords are needed.
 
 For resources only, uncheck **deploy_monitoring** when running apply. This
-skips all Ansible commands, SSH key preparation and monitoring/password checks.
+skips all Ansible commands, SSH key preparation, Fail2ban installation and
+monitoring/password checks.
 Run Ansible yourself afterwards; a successful resources-only apply does not
 verify SSH, the database or monitoring. The `check` operation still runs Ansible
 regardless of this checkbox.
 
+By default, apply protects the bastion before checking the other VMs. An internal
+VM connectivity failure does not skip the preceding Fail2ban installation.
+Bastion provisioning/protection failures and a resources-only apply can still
+leave it without Fail2ban; cloud-init's key-only SSH policy remains separate.
+
 By default, apply runs this sequence:
 
-`OpenTofu → inventory → SSH check → Node Exporter → Prometheus → Grafana → verification`
+`OpenTofu → inventory → bastion Fail2ban → SSH check → Node Exporter → Prometheus → Grafana → verification`
 
 Check the run's **Summary** for each stage. With monitoring enabled, apply succeeds after host metrics
 and the Grafana datasource/dashboard are verified. It does not install PXC

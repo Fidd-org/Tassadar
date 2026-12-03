@@ -1,0 +1,52 @@
+---
+- name: Query the running SSH jail settings
+  ansible.builtin.command:
+    argv: [fail2ban-client, get, "{{ bastion_fail2ban_jail.name }}", "{{ item.property }}"]
+  loop:
+    - {property: maxretry, expected: "{{ bastion_fail2ban_jail.maxretry | int | string }}"}
+    - {property: findtime, expected: "{{ bastion_fail2ban_findtime | int | string }}"}
+    - {property: bantime, expected: "{{ bastion_fail2ban_bantime | int | string }}"}
+    - {property: usedns, expected: 'no'}
+  register: bastion_fail2ban_runtime
+  changed_when: false
+
+- name: Require the expected runtime thresholds and disabled DNS lookups
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim == item.item.expected | string
+    fail_msg: The running SSH jail differs from the managed Fail2ban policy.
+  loop: "{{ bastion_fail2ban_runtime.results }}"
+  loop_control:
+    label: "{{ item.item.property }}"
+
+- name: Query the active nftables action scope
+  ansible.builtin.command:
+    argv: [fail2ban-client, get, "{{ bastion_fail2ban_jail.name }}", action, "{{ bastion_fail2ban_jail.action }}", "{{ item.property }}"]
+  loop:
+    - {property: port, expected: "{{ ansible_port | int | string }}"}
+    - {property: protocol, expected: tcp}
+    - {property: type, expected: multiport}
+  register: bastion_fail2ban_action
+  changed_when: false
+
+- name: Require TCP bans limited to the actual bastion SSH port
+  ansible.builtin.assert:
+    that:
+      - item.stdout | trim == item.item.expected | string
+    fail_msg: The nftables action must ban only the current SSH TCP port.
+  loop: "{{ bastion_fail2ban_action.results }}"
+  loop_control:
+    label: "{{ item.item.property }}"
+
+- name: Query the active journal match
+  ansible.builtin.command:
+    argv: [fail2ban-client, get, "{{ bastion_fail2ban_jail.name }}", journalmatch]
+  register: bastion_fail2ban_journal
+  changed_when: false
+
+- name: Require the systemd backend to monitor Ubuntu SSH logs
+  ansible.builtin.assert:
+    that:
+      - "'_SYSTEMD_UNIT=ssh.service' in bastion_fail2ban_journal.stdout"
+      - "'_COMM=sshd' in bastion_fail2ban_journal.stdout"
+    fail_msg: The SSH jail must read the systemd journal for the Ubuntu SSH service.

@@ -1,0 +1,5 @@
+---
+- name: Reload bastion SSH jails
+  ansible.builtin.command:
+    argv: [fail2ban-client, reload]
+  changed_when: true

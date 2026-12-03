@@ -1,0 +1,9 @@
+---
+- name: Verify both SSH jails independently
+  ansible.builtin.include_tasks: verify-jail.yml
+  loop:
+    - {name: sshd, action: nftables-tassadar-sshd, maxretry: "{{ bastion_fail2ban_maxretry }}"}
+    - {name: sshd-maxauth, action: nftables-tassadar-sshd-maxauth, maxretry: 1}
+  loop_control:
+    loop_var: bastion_fail2ban_jail
+    label: "{{ bastion_fail2ban_jail.name }}"

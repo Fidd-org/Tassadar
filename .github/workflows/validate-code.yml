@@ -105,3 +105,36 @@ jobs:
 
       - name: Analyze workflow security without GitHub API access
         run: bash .github/scripts/validate-analysis.sh zizmor
+
+  gitleaks:
+    name: Gitleaks secret detection
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the full committed history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install the pinned Gitleaks release
+        run: bash .github/scripts/install-analysis-tool.sh gitleaks
+
+      - name: Scan committed history without exposing secret values
+        run: bash .github/scripts/validate-secrets.sh
+
+  trivy:
+    name: Trivy configuration security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out Tassadar
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Trivy release
+        run: bash .github/scripts/install-analysis-tool.sh trivy
+
+      - name: Scan public Terraform configuration with embedded checks
+        run: bash .github/scripts/validate-iac-security.sh

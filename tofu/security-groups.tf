@@ -1,10 +1,23 @@
+locals {
+  # Package repositories/CDNs use changing addresses. DNS and NTP destinations
+  # use the external ranges until OS resolver/time sources are managed.
+  # These are destination ports, not a blanket TCP/UDP egress permission.
+  internet_egress_ports = {
+    dns_tcp = { protocol = "tcp", port = "53" }
+    dns_udp = { protocol = "udp", port = "53" }
+    http    = { protocol = "tcp", port = "80" }
+    https   = { protocol = "tcp", port = "443" }
+    ntp     = { protocol = "udp", port = "123" }
+  }
+}
+
 resource "digitalocean_firewall" "bastion" {
   name = "${var.name_prefix}-bastion-firewall"
   tags = [digitalocean_tag.bastion.name]
 
   inbound_rule {
     protocol         = "tcp"
-    port_range       = "22"
+    port_range       = tostring(var.bastion_ssh_port)
     source_addresses = [var.admin_cidr]
   }
 
@@ -15,18 +28,46 @@ resource "digitalocean_firewall" "bastion" {
     source_tags = [digitalocean_tag.monitoring["prometheus"].name]
   }
 
+  # ProxyJump reaches the other VMs; existing SQL/UI tunnels stay available.
   outbound_rule {
-    protocol              = "tcp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol   = "tcp"
+    port_range = "22"
+    destination_tags = [
+      digitalocean_tag.pxc.name,
+      digitalocean_tag.flowerca.name,
+      digitalocean_tag.monitoring["prometheus"].name,
+      digitalocean_tag.monitoring["grafana"].name,
+    ]
   }
 
   outbound_rule {
-    protocol              = "udp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "3306"
+    destination_tags = [digitalocean_tag.pxc.name]
   }
 
+  outbound_rule {
+    protocol         = "tcp"
+    port_range       = "9090"
+    destination_tags = [digitalocean_tag.monitoring["prometheus"].name]
+  }
+
+  outbound_rule {
+    protocol         = "tcp"
+    port_range       = "3000"
+    destination_tags = [digitalocean_tag.monitoring["grafana"].name]
+  }
+
+  dynamic "outbound_rule" {
+    for_each = local.internet_egress_ports
+    content {
+      protocol              = outbound_rule.value.protocol
+      port_range            = outbound_rule.value.port
+      destination_addresses = local.internet_egress_destinations
+    }
+  }
+
+  # Preserve diagnostics and network error messages (including path MTU).
   outbound_rule {
     protocol              = "icmp"
     destination_addresses = ["0.0.0.0/0", "::/0"]
@@ -56,18 +97,23 @@ resource "digitalocean_firewall" "flowerca" {
     source_tags = [digitalocean_tag.monitoring["prometheus"].name]
   }
 
+  # Reserved for the application's existing MySQL integration.
   outbound_rule {
-    protocol              = "tcp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "3306"
+    destination_tags = [digitalocean_tag.pxc.name]
   }
 
-  outbound_rule {
-    protocol              = "udp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+  dynamic "outbound_rule" {
+    for_each = local.internet_egress_ports
+    content {
+      protocol              = outbound_rule.value.protocol
+      port_range            = outbound_rule.value.port
+      destination_addresses = local.internet_egress_destinations
+    }
   }
 
+  # Preserve diagnostics and network error messages (including path MTU).
   outbound_rule {
     protocol              = "icmp"
     destination_addresses = ["0.0.0.0/0", "::/0"]
@@ -125,18 +171,35 @@ resource "digitalocean_firewall" "pxc" {
     source_tags = [digitalocean_tag.monitoring["prometheus"].name]
   }
 
+  # XtraBackup SST, Galera replication and IST only to PXC peers.
   outbound_rule {
-    protocol              = "tcp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "4444"
+    destination_tags = [digitalocean_tag.pxc.name]
   }
 
   outbound_rule {
-    protocol              = "udp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "4567-4568"
+    destination_tags = [digitalocean_tag.pxc.name]
   }
 
+  outbound_rule {
+    protocol         = "udp"
+    port_range       = "4567"
+    destination_tags = [digitalocean_tag.pxc.name]
+  }
+
+  dynamic "outbound_rule" {
+    for_each = local.internet_egress_ports
+    content {
+      protocol              = outbound_rule.value.protocol
+      port_range            = outbound_rule.value.port
+      destination_addresses = local.internet_egress_destinations
+    }
+  }
+
+  # Preserve diagnostics and network error messages (including path MTU).
   outbound_rule {
     protocol              = "icmp"
     destination_addresses = ["0.0.0.0/0", "::/0"]
@@ -166,18 +229,35 @@ resource "digitalocean_firewall" "prometheus" {
     source_tags = [digitalocean_tag.monitoring["prometheus"].name]
   }
 
+  # Host metrics include the bastion and Prometheus itself.
   outbound_rule {
-    protocol              = "tcp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol   = "tcp"
+    port_range = "9100"
+    destination_tags = [
+      digitalocean_tag.bastion.name,
+      digitalocean_tag.pxc.name,
+      digitalocean_tag.flowerca.name,
+      digitalocean_tag.monitoring["prometheus"].name,
+      digitalocean_tag.monitoring["grafana"].name,
+    ]
   }
 
   outbound_rule {
-    protocol              = "udp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "9104"
+    destination_tags = [digitalocean_tag.pxc.name]
   }
 
+  dynamic "outbound_rule" {
+    for_each = local.internet_egress_ports
+    content {
+      protocol              = outbound_rule.value.protocol
+      port_range            = outbound_rule.value.port
+      destination_addresses = local.internet_egress_destinations
+    }
+  }
+
+  # Preserve diagnostics and network error messages (including path MTU).
   outbound_rule {
     protocol              = "icmp"
     destination_addresses = ["0.0.0.0/0", "::/0"]
@@ -208,17 +288,21 @@ resource "digitalocean_firewall" "grafana" {
   }
 
   outbound_rule {
-    protocol              = "tcp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "tcp"
+    port_range       = "9090"
+    destination_tags = [digitalocean_tag.monitoring["prometheus"].name]
   }
 
-  outbound_rule {
-    protocol              = "udp"
-    port_range            = "1-65535"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+  dynamic "outbound_rule" {
+    for_each = local.internet_egress_ports
+    content {
+      protocol              = outbound_rule.value.protocol
+      port_range            = outbound_rule.value.port
+      destination_addresses = local.internet_egress_destinations
+    }
   }
 
+  # Preserve diagnostics and network error messages (including path MTU).
   outbound_rule {
     protocol              = "icmp"
     destination_addresses = ["0.0.0.0/0", "::/0"]

@@ -16,7 +16,7 @@ on:
         default: plan
         required: true
       deploy_monitoring:
-        description: After apply, run Ansible SSH checks and deploy monitoring; disable for resources only
+        description: After apply, protect bastion SSH, check VMs and deploy monitoring; disable for resources only
         type: boolean
         default: true
         required: false
@@ -95,6 +95,7 @@ jobs:
           INFRA_ADMIN_CIDR: ${{ vars.INFRA_ADMIN_CIDR || '0.0.0.0/0' }}
           INFRA_PROJECT_ID: ${{ vars.INFRA_PROJECT_ID }}
           INFRA_REGION: ${{ vars.INFRA_REGION || 'fra1' }}
+          INFRA_BASTION_SSH_PORT: ${{ vars.INFRA_BASTION_SSH_PORT || '797' }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
@@ -128,9 +129,10 @@ jobs:
             --arg cidr "$INFRA_ADMIN_CIDR" \
             --arg project "$INFRA_PROJECT_ID" \
             --arg region "$INFRA_REGION" \
+            --arg bastion_port "$INFRA_BASTION_SSH_PORT" \
             '{ssh_public_key_path: $key_path, admin_cidr: $cidr,
               project_id: (if $project == "" then null else $project end),
-              region: $region}' > "$runtime_directory/variables.tfvars.json"
+              region: $region, bastion_ssh_port: ($bastion_port | tonumber)}' > "$runtime_directory/variables.tfvars.json"
 
       - name: Prepare controller SSH identity
         id: ssh
@@ -225,6 +227,14 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
         run: bash ../.github/scripts/prepare-ansible-inventory.sh
 
+      - name: Protect bastion SSH with Fail2ban and verify the jail
+        id: fail2ban
+        if: inputs.operation == 'apply' && inputs.deploy_monitoring
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
+        run: ansible-playbook -i "$RUNNER_TEMP/tassadar-ansible/inventory.yml" playbooks/security/bastion.yml
+
       - name: Check SSH and Python on every VM
         id: connectivity
         if: inputs.operation == 'check' || (inputs.operation == 'apply' && inputs.deploy_monitoring)
@@ -307,6 +317,7 @@ jobs:
           STATE_EMPTY: ${{ steps.verify_destroy.outputs.state_empty }}
           ANSIBLE_OUTCOME: ${{ steps.ansible.outcome }}
           MONITORING_CREDENTIALS_OUTCOME: ${{ steps.monitoring_credentials.outcome }}
+          FAIL2BAN_OUTCOME: ${{ steps.fail2ban.outcome }}
           NODE_EXPORTER_OUTCOME: ${{ steps.node_exporter.outcome }}
           PROMETHEUS_OUTCOME: ${{ steps.prometheus.outcome }}
           GRAFANA_OUTCOME: ${{ steps.grafana.outcome }}
@@ -336,7 +347,7 @@ jobs:
             echo
             echo "Requested operation: $OPERATION"
             if [[ "$OPERATION" == apply ]]; then
-              echo "Run Ansible and monitoring: $DEPLOY_MONITORING"
+              echo "Run Ansible, bastion protection and monitoring: $DEPLOY_MONITORING"
             fi
             echo
             echo '| Step | Result |'
@@ -359,6 +370,7 @@ jobs:
             echo "| Empty remote state verification | $VERIFY_DESTROY_OUTCOME |"
             echo "| SSH identity | $SSH_OUTCOME |"
             echo "| Inventory | $INVENTORY_OUTCOME |"
+            echo "| Bastion Fail2ban installation and verification | $FAIL2BAN_OUTCOME |"
             echo "| SSH and Python connectivity | $CONNECTIVITY_OUTCOME |"
             echo "| Node Exporter deployment | $NODE_EXPORTER_OUTCOME |"
             echo "| Prometheus deployment | $PROMETHEUS_OUTCOME |"
@@ -401,12 +413,13 @@ jobs:
             elif [[ "$OPERATION" == apply && "$DEPLOY_MONITORING" == true && "$APPLY_OUTCOME" == success &&
                     "$ANSIBLE_OUTCOME" == success && "$MONITORING_CREDENTIALS_OUTCOME" == success &&
                     "$SSH_OUTCOME" == success && "$INVENTORY_OUTCOME" == success &&
-                    "$CONNECTIVITY_OUTCOME" == success && "$NODE_EXPORTER_OUTCOME" == success &&
+                    "$CONNECTIVITY_OUTCOME" == success && "$FAIL2BAN_OUTCOME" == success &&
+                    "$NODE_EXPORTER_OUTCOME" == success &&
                     "$PROMETHEUS_OUTCOME" == success && "$GRAFANA_OUTCOME" == success &&
                     "$VERIFY_PROMETHEUS_OUTCOME" == success && "$VERIFY_GRAFANA_OUTCOME" == success &&
                     "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Infrastructure and monitoring deployment completed.**'
-              echo "SSH/Python checked on $HOST_COUNT hosts; host metrics, the Grafana data source and dashboard verified."
+              echo "SSH/Python checked on $HOST_COUNT hosts; bastion Fail2ban, host metrics, the Grafana data source and dashboard verified."
             elif [[ "$OPERATION" == plan && "$PLAN_OUTCOME" == success && "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Plan completed. Apply was not requested.**'
             else

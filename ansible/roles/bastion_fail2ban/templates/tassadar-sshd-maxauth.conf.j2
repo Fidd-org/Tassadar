@@ -1,0 +1,8 @@
+# Managed by Tassadar. Trigger only after sshd exhausts its authentication limit.
+[INCLUDES]
+before = common.conf
+
+[Definition]
+_daemon = sshd(?:-session)?
+failregex = ^%(__prefix_line)smaximum authentication attempts exceeded for (?:invalid user )?.+ from <ADDR> port \d+ ssh\d+(?: \[preauth\])?$
+ignoreregex =

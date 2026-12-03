@@ -8,5 +8,8 @@ resource "digitalocean_droplet" "bastion" {
   monitoring = true
   tags       = [digitalocean_tag.bastion.name]
 
-  user_data = local.automation_cloud_init
+  # Install the public ingress policy before creating the tagged bastion.
+  depends_on = [digitalocean_firewall.bastion]
+
+  user_data = local.bastion_cloud_init
 }

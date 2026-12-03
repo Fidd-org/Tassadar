@@ -1,6 +1,7 @@
 # Ansible playbooks
 
 - [connectivity/](playbooks/connectivity/) generates inventory and checks SSH connectivity.
+- [security/](playbooks/security/) installs and verifies Fail2ban on the bastion only.
 - [monitoring/](playbooks/monitoring/) installs and verifies Node Exporter, Prometheus and Grafana.
 - [pxc/](playbooks/pxc/) deploys and verifies PXC and contains the recovery playbooks.
 
@@ -18,7 +19,8 @@ ansible-playbook -i localhost, playbooks/connectivity/prepare-inventory.yml \
 The local-only playbook reads selected outputs from state and creates
 `inventory.yml` and `.generated/ssh_config` for this controller. It does not
 run plan/apply. Supply a private key with mode 0600 (or stricter) and verified
-known_hosts entries for the bastion public IP and all managed private IPs.
+known_hosts entries for `[bastion-public-ip]:797` (or its configured port) and
+all managed private IPs on port 22.
 SSH checks host keys on both hops and keeps private keys on the controller.
 
 Both hops use the `ansible` account created by OpenTofu cloud-init. Remote service
@@ -40,7 +42,7 @@ supply -e inventory_host_key_checking=accept-new and an existing writable
 known_hosts file; its entries remain usable between local runs.
 Only yes and accept-new are allowed; unchecked no/off modes are rejected.
 
-Required outputs are `bastion_public_ip`, `bastion_private_ip`,
+Required outputs are `bastion_public_ip`, `bastion_private_ip`, `bastion_ssh_port`,
 `pxc_private_ips`, `flowerca_private_ip`, and `monitoring_private_ips`. Apply the monitoring
 infrastructure before regenerating inventory from an older state. The
 monitoring map must contain exactly `prometheus-1` and `grafana-1`; verified
@@ -48,6 +50,22 @@ host keys are required for both private IPs. The resulting groups are
 `prometheus` and `grafana` under `monitoring`. Both use the same
 ProxyJump configuration as PXC. Node Exporter, Prometheus and Grafana playbooks are
 covered in [monitoring.md](monitoring.md).
+
+The bastion's port is read from state, never guessed or inherited from a runner
+Variable. Missing/invalid port outputs stop preparation; apply current infrastructure
+first. Both `tassadar-bastion` and its public IP use that port; internal addresses
+use port 22. For a direct login with the generated configuration:
+
+```bash
+ssh -F .generated/ssh_config tassadar-bastion
+```
+
+Bastion cloud-init sets its SSH port and key-only policy, limits unauthenticated
+connections, resets Ubuntu 24.04 `ssh.socket` listeners, validates `sshd`, reloads
+systemd and restarts the socket and service. Connectivity checks the real server
+port, effective policy/limits and absence of a TCP listener on 22 on the bastion.
+Changing cloud-init/port can replace the bastion VM; inspect the plan. This is
+fresh-VM configuration, not an in-place migration of an existing bastion.
 
 Run this before each Ansible operation on a fresh GitHub runner, and again
 after a Droplet replacement and verification of the replacement's host key.
@@ -401,3 +419,43 @@ cache repair, an installation path outside the cache, checksum mismatch,
 attacker-owned files and package/cache symlinks or writable directories. Negative
 cases must fail at the expected guard with the expected reason; an unrelated
 download error must fail the test instead of counting as checksum protection.
+
+## Bastion SSH protection
+
+After preparing inventory, run `ansible-playbook playbooks/security/bastion.yml`.
+The default GitHub infrastructure apply runs it before checking connectivity to
+all VMs and before monitoring. This play waits only for the bastion and its
+cloud-init; an unreachable internal VM does not prevent this preceding protection
+step. A resources-only apply skips it, as it skips all Ansible.
+The role refuses installation on another host, uses the bastion port from
+inventory, requires the current bastion `LogLevel VERBOSE` logging policy and
+installs `fail2ban`, `python3-systemd` (journal reader) and `nftables`.
+Configuration is tested before service start/reload; runtime thresholds, action
+port and journal backend are verified. Reload does not request unbanning.
+
+The standard SSH jail recognizes failed public-key log events too: 5 recognized
+events within 600 seconds trigger a 900-second ban. OpenSSH may omit individual
+key failures for invalid users; events are not a count of all offered keys.
+The `sshd-maxauth` jail therefore also bans on one `maximum authentication
+attempts exceeded` event (`MaxAuthTries 3`). Both bans affect only the configured
+SSH TCP port and use independent nftables sets.
+The explicit ignore list contains only loopback; `ignoreself` also exempts the
+bastion itself. The VPC and changing runner IPs are not allowlisted.
+Internal nodes rely on private SSH access, firewall tags and key authentication.
+Fail2ban supplements these controls and does not provide volumetric DDoS protection.
+
+On the bastion, inspect or remove a mistaken ban with:
+
+```bash
+sudo fail2ban-client status sshd
+sudo fail2ban-client status sshd-maxauth
+sudo fail2ban-client get sshd banip
+sudo fail2ban-client get sshd-maxauth banip
+sudo fail2ban-client get sshd action nftables-tassadar-sshd port
+sudo fail2ban-client get sshd-maxauth action nftables-tassadar-sshd-maxauth port
+sudo fail2ban-client set sshd unbanip <address>
+sudo fail2ban-client set sshd-maxauth unbanip <address>
+```
+
+If the current source address is blocked, use another authorized connection or
+the provider console. Correct the SSH key before retrying automation repeatedly.

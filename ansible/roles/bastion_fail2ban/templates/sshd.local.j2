@@ -1,0 +1,24 @@
+# Managed by Tassadar; SSH failures only, never all-port bans.
+# The standard jail counts recognized log events, not every offered key.
+# A separate jail bans immediately when sshd exhausts MaxAuthTries.
+{% for jail_name, filter_name, action_name, retry_limit in [
+  ('sshd', 'sshd[mode=normal, publickey=any]', 'tassadar-sshd', bastion_fail2ban_maxretry),
+  ('sshd-maxauth', 'tassadar-sshd-maxauth', 'tassadar-sshd-maxauth', 1)
+] %}
+[{{ jail_name }}]
+enabled = true
+backend = systemd
+filter = {{ filter_name }}
+journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd + _COMM=sshd-session
+port = {{ ansible_port | int }}
+protocol = tcp
+action = nftables[type=multiport, name={{ action_name }}, port="{{ ansible_port | int }}", protocol=tcp]
+usedns = no
+ignoreself = true
+ignoreip = 127.0.0.1/8 ::1
+maxretry = {{ retry_limit | int }}
+findtime = {{ bastion_fail2ban_findtime | int }}
+bantime = {{ bastion_fail2ban_bantime | int }}
+bantime.increment = false
+
+{% endfor %}

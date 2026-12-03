@@ -85,6 +85,7 @@
         - flowerca_private_ip
         - monitoring_private_ips
         - bastion_private_ip
+        - bastion_ssh_port
       register: inventory_tofu_outputs
       changed_when: false
       failed_when: false
@@ -95,8 +96,8 @@
         that:
           - inventory_tofu_outputs.results | map(attribute='rc') | difference([0]) | length == 0
         fail_msg: >-
-          Cannot read required infrastructure outputs. Initialize the S3 backend
-          and provision the infrastructure first; inventory preparation never
+          Cannot read required infrastructure outputs, including bastion_ssh_port.
+          Initialize the S3 backend and apply the current infrastructure first; inventory preparation never
           runs plan or apply.
 
     - name: Decode the selected addresses
@@ -106,6 +107,7 @@
         inventory_flowerca_ip: "{{ inventory_tofu_outputs.results[2].stdout | from_json }}"
         inventory_monitoring_hosts: "{{ inventory_tofu_outputs.results[3].stdout | from_json }}"
         inventory_bastion_private_ip: "{{ inventory_tofu_outputs.results[4].stdout | from_json }}"
+        inventory_bastion_port: "{{ inventory_tofu_outputs.results[5].stdout | from_json }}"
       no_log: true
 
     - name: Validate the output structure
@@ -119,6 +121,22 @@
           - inventory_monitoring_hosts is mapping
           - inventory_monitoring_hosts.keys() | list | sort == ['grafana-1', 'prometheus-1']
         fail_msg: Expected bastion/FlowerCA IPv4s, a nonempty PXC map, and prometheus-1/grafana-1 in the monitoring map.
+
+    - name: Require a valid bastion SSH port from state
+      ansible.builtin.assert:
+        that:
+          - inventory_bastion_port is number
+          - inventory_bastion_port is not boolean
+          - inventory_bastion_port == inventory_bastion_port | int
+          - 1 <= inventory_bastion_port | int <= 65535
+          - inventory_bastion_port | int not in [22, 53, 9100]
+        fail_msg: >-
+          Apply the infrastructure with a valid bastion_ssh_port output before
+          generating inventory. Port 22 fallback is deliberately not used.
+
+    - name: Normalize the validated bastion SSH port for OpenSSH
+      ansible.builtin.set_fact:
+        inventory_bastion_port: "{{ inventory_bastion_port | int }}"
 
     - name: Validate PXC inventory names
       ansible.builtin.assert:
@@ -152,6 +170,13 @@
           - inventory_all_ips | unique | length == inventory_all_ips | length
         fail_msg: All infrastructure nodes must have distinct addresses.
 
+    - name: Build known_hosts names including the nonstandard bastion port
+      ansible.builtin.set_fact:
+        inventory_host_key_names: >-
+          {{ ['[' ~ inventory_bastion_ip ~ ']:' ~ (inventory_bastion_port | string)]
+             + (inventory_pxc_hosts.values() | list) + [inventory_flowerca_ip]
+             + (inventory_monitoring_hosts.values() | list) }}
+
     - name: Check that a pinned host key exists for every address
       ansible.builtin.command:
         argv:
@@ -160,7 +185,7 @@
           - "{{ item }}"
           - -f
           - "{{ inventory_hosts_file }}"
-      loop: "{{ inventory_target_ips }}"
+      loop: "{{ inventory_host_key_names }}"
       register: inventory_host_keys
       when: inventory_host_key_checking == 'yes'
       changed_when: false

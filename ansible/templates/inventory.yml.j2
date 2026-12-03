@@ -2,6 +2,7 @@
 all:
   vars:
     ansible_user: ansible
+    ansible_port: 22
     ansible_ssh_private_key_file: {{ inventory_key_file | to_json }}
     ansible_ssh_common_args: {{ ('-F ' ~ (inventory_config_file | quote)) | to_json }}
   children:
@@ -9,6 +10,7 @@ all:
       hosts:
         pxc-bastion:
           ansible_host: {{ inventory_bastion_ip | to_json }}
+          ansible_port: {{ inventory_bastion_port }}
           node_exporter_address: {{ inventory_bastion_private_ip | to_json }}
     pxc:
       hosts:

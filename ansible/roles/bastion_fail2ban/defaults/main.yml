@@ -1,0 +1,4 @@
+---
+bastion_fail2ban_maxretry: 5
+bastion_fail2ban_findtime: 600
+bastion_fail2ban_bantime: 900

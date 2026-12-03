@@ -8,9 +8,9 @@ fail() {
   exit 1
 }
 
-[[ "$#" == 1 ]] || fail 'Usage: install-analysis-tool.sh shellcheck|actionlint|zizmor'
+[[ "$#" == 1 ]] || fail 'Usage: install-analysis-tool.sh shellcheck|actionlint|zizmor|gitleaks|trivy'
 tool="$1"
-case "$tool" in shellcheck|actionlint|zizmor) ;; *) fail 'Unknown analysis tool' ;; esac
+case "$tool" in shellcheck|actionlint|zizmor|gitleaks|trivy) ;; *) fail 'Unknown analysis tool' ;; esac
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || fail 'Analysis tools require Linux x86_64'
 
 require_owned_directory() {
@@ -55,6 +55,8 @@ case "$tool" in
   shellcheck) [[ $'\n'"$output"$'\n' == *$'\n'"version: $version"$'\n'* ]] ;;
   actionlint) [[ "${output%%$'\n'*}" == "$version" ]] ;;
   zizmor) [[ "$output" == "zizmor $version" ]] ;;
+  gitleaks) [[ "$output" == "gitleaks version $version" ]] ;;
+  trivy) [[ "${output%%$'\n'*}" == "Version: $version" ]] ;;
 esac || fail 'Analyzer executable version differs from the manifest'
 
 tools_root="$RUNNER_TEMP/tassadar-analysis"

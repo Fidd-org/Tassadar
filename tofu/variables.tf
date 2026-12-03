@@ -33,3 +33,19 @@ variable "ssh_public_key_path" {
   type        = string
   default     = "~/.ssh/id_ed25519.pub"
 }
+
+variable "bastion_ssh_port" {
+  description = "Public SSH port for the bastion only; internal nodes use port 22."
+  type        = number
+  default     = 797
+  nullable    = false
+
+  validation {
+    condition = (
+      var.bastion_ssh_port == floor(var.bastion_ssh_port) &&
+      var.bastion_ssh_port >= 1 && var.bastion_ssh_port <= 65535 &&
+      !contains([22, 53, 9100], var.bastion_ssh_port)
+    )
+    error_message = "Use an integer port from 1 to 65535 other than 22, DNS port 53 or the bastion Node Exporter port 9100."
+  }
+}

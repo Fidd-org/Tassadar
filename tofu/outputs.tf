@@ -19,6 +19,11 @@ output "bastion_public_ip" {
   value       = digitalocean_droplet.bastion.ipv4_address
 }
 
+output "bastion_ssh_port" {
+  description = "Configured SSH port of the bastion host."
+  value       = var.bastion_ssh_port
+}
+
 output "bastion_private_ip" {
   description = "Private IPv4 address used to scrape the bastion Node Exporter."
   value       = digitalocean_droplet.bastion.ipv4_address_private

@@ -1,0 +1,98 @@
+---
+- name: Restrict Fail2ban installation to the designated bastion
+  ansible.builtin.assert:
+    that:
+      - groups.get('bastion', []) == ['pxc-bastion']
+      - inventory_hostname == 'pxc-bastion'
+    fail_msg: This role may install Fail2ban only on the designated bastion.
+
+- name: Validate the bastion SSH port and bounded ban settings
+  ansible.builtin.assert:
+    that:
+      - ansible_port is defined
+      - ansible_port is number and ansible_port is not boolean
+      - ansible_port == ansible_port | int
+      - 1 <= ansible_port | int <= 65535
+      - ansible_port | int not in [22, 53, 9100]
+      - item.value is number and item.value is not boolean
+      - item.value == item.value | int
+      - item.minimum <= item.value <= item.maximum
+    fail_msg: Use the generated bastion port and integer, bounded Fail2ban settings.
+  loop:
+    - {name: maxretry, value: "{{ bastion_fail2ban_maxretry }}", minimum: 1, maximum: 100}
+    - {name: findtime, value: "{{ bastion_fail2ban_findtime }}", minimum: 30, maximum: 3600}
+    - {name: bantime, value: "{{ bastion_fail2ban_bantime }}", minimum: 60, maximum: 86400}
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Read the OS distribution without collecting unrelated facts
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', distribution]
+
+- name: Require the supported bastion operating system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+    fail_msg: This Fail2ban configuration is verified for the Ubuntu 24.04 bastion.
+
+- name: Read the effective global SSH logging policy
+  ansible.builtin.command:
+    argv: [/usr/sbin/sshd, -T]
+  register: bastion_fail2ban_sshd
+  changed_when: false
+
+- name: Require logging of failed public-key attempts
+  ansible.builtin.assert:
+    that:
+      - "'loglevel VERBOSE' in bastion_fail2ban_sshd.stdout_lines"
+    fail_msg: Apply the current bastion cloud-init with LogLevel VERBOSE before installing Fail2ban.
+
+- name: Install Fail2ban with its journal backend and nftables action
+  ansible.builtin.apt:
+    name: [fail2ban, python3-systemd, nftables]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+    policy_rc_d: 101
+
+- name: Configure immediate blocking after SSH authentication exhaustion
+  ansible.builtin.template:
+    src: tassadar-sshd-maxauth.conf.j2
+    dest: /etc/fail2ban/filter.d/tassadar-sshd-maxauth.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload bastion SSH jails
+
+- name: Configure the bastion SSH jails
+  ansible.builtin.template:
+    src: sshd.local.j2
+    dest: /etc/fail2ban/jail.d/zz-tassadar.local
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload bastion SSH jails
+
+- name: Verify nftables access without changing firewall rules
+  ansible.builtin.command:
+    argv: [nft, list, tables]
+  changed_when: false
+
+- name: Validate Fail2ban configuration before starting or reloading it
+  ansible.builtin.command:
+    argv: [fail2ban-client, -t]
+  changed_when: false
+
+- name: Enable and start Fail2ban
+  ansible.builtin.systemd_service:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Apply validated jail changes before runtime verification
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the running bastion SSH jail
+  ansible.builtin.include_tasks: verify.yml
