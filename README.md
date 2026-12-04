@@ -17,8 +17,9 @@ generated from state automatically. Grafana, Prometheus and exporters use
 private addresses; access the UI through an SSH tunnel.
 
 Standard Droplets retain public networking alongside the VPC interface. Cloud
-Firewalls restrict SSH on internal VMs to the bastion; FlowerCA still has the
-existing public HTTPS rule. The bastion is an SSH proxy, not an internet gateway.
+Firewalls restrict SSH on internal VMs to the bastion. FlowerCA has no public
+HTTPS ingress until its application is deployed. The bastion is an SSH proxy,
+not an internet gateway.
 Outbound TCP/UDP is limited to these connections:
 
 | Source | Destination | Destination ports |
@@ -31,10 +32,17 @@ Outbound TCP/UDP is limited to these connections:
 | FlowerCA | PXC | TCP 3306, reserved for the application |
 
 Internal destinations use role tags; services connect over private addresses.
+ICMP requests are allowed only between the five managed role tags. These tags
+match both public and private interfaces; the connectivity check explicitly binds
+each ping to `tassadar_private_ip` and checks the other six private VM addresses
+(42 directed checks across seven VMs). No public-address fallback is used.
+Outbound ICMP also selects only those tags; initiating ICMP to arbitrary external
+addresses is not permitted by these rules. External network-error/MTU behavior
+still needs a live test; a clean source scan does not verify packet delivery.
 Replies to allowed connections do not need broad outbound port ranges. Common
 TCP/UDP rules exclude RFC1918, loopback, link-local/metadata, CGNAT, multicast and
-IPv6 local ranges; internal access uses the explicit role rules. ICMP remains
-allowed for diagnostics/network errors. External destinations on the listed
+IPv6 local ranges; internal access uses the explicit role rules. ICMP selects
+managed peer tags in both directions. External destinations on the listed
 ports are still broad: this is not a trusted repository, DNS/NTP server or domain
 allowlist. Standard Droplets use DigitalOcean's public DNS resolvers; a custom
 private resolver needs an explicit rule. No NAT/proxy is provisioned.
@@ -133,13 +141,17 @@ check results also fail. Provider-level PASS results may include absent resource
 types; this is not proof that every resource is covered. The existing Spaces bucket,
 Ansible runtime and installed VM packages are outside this scan.
 
-The current Trivy scan reports **7 blocking findings**: public bastion SSH,
-public FlowerCA HTTPS and five unrestricted ICMP outbound rules. The scanner
+The current Trivy scan reports **0 blocking findings** in the synthetic source
+snapshot. Public bastion SSH has one documented inline exception immediately
+above that ingress block: hosted runner IPs change, while SSH requires keys,
+disables root/password login and has abuse limits. This accepts the public SSH
+exposure; it does not eliminate the risk. Other public ingress blocks still fail.
+Review the exception when the runner/access model changes. The scanner
 groups dynamic rules by source location; this count is not a count of individual
 allowed connections. Broad external HTTP(S)/DNS/NTP
 ranges remain a policy limitation even when this scanner does not flag them.
-The remaining findings are visible without exclusions. Review those accepted
-access requirements before expecting a green Trivy job.
+ICMP has no exclusions; both directions are restricted to managed role tags.
+These checks do not verify deployed packet filtering or external MTU handling.
 
 To repeat locally with OpenTofu and the pinned Ansible runtime installed:
 
@@ -175,7 +187,7 @@ Open **Actions → Manage infrastructure → Run workflow** on the default branc
 | --- | --- |
 | `plan` | Preview infrastructure changes without applying them |
 | `apply` | Apply a fresh plan; optionally run Ansible and monitoring (enabled by default) |
-| `check` | Check SSH/Python access to all seven existing VMs |
+| `check` | Check SSH/Python and private ICMP between all seven existing VMs |
 | `destroy-plan` | Preview full infrastructure deletion without applying it |
 | `destroy` | Apply a fresh destroy plan and verify the remote state is empty |
 
@@ -206,9 +218,11 @@ leave it without Fail2ban; cloud-init's key-only SSH policy remains separate.
 
 By default, apply runs this sequence:
 
-`OpenTofu → inventory → bastion Fail2ban → SSH check → Node Exporter → Prometheus → Grafana → verification`
+`OpenTofu → inventory → bastion Fail2ban → SSH/Python + private ICMP check → Node Exporter → Prometheus → Grafana → verification`
 
-Check the run's **Summary** for each stage. With monitoring enabled, apply succeeds after host metrics
+Check the run's **Summary** for each stage. Connectivity succeeds only after
+all seven hosts pass SSH/Python/security checks and all 42 private ICMP probes.
+With monitoring enabled, apply succeeds after host metrics
 and the Grafana datasource/dashboard are verified. It does not install PXC
 or require `PXC_ROOT_PASSWORD`. A failed or canceled deploy does not roll back
 changes or delete resources automatically.

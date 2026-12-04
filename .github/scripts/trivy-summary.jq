@@ -17,7 +17,7 @@ if .SchemaVersion != 2 or (.Results | type) != "array" then error("Unsupported T
   then . else error("Unsupported finding schema") end
 | "## Trivy configuration analysis", "",
   "**\($checks) DigitalOcean rule results**, **\($findings | length) findings**, **\([$findings[] | select(.severity == "HIGH" or .severity == "CRITICAL")] | length) blocking**.",
-  "HIGH and CRITICAL findings block this check; lower severities are report-only. No baseline exclusions are applied.",
+  "HIGH and CRITICAL findings block this check; lower severities are report-only. Documented inline exceptions remain in source; no blanket rule exclusions are applied.",
   "Coverage: Terraform source with embedded checks from the pinned Trivy release and synthetic inputs (public bastion CIDR). Provider-level PASS results may include checks for absent resource types. This does not inspect deployed VMs, Ansible runtime, OS packages or the existing Spaces bucket.", "",
   (if $findings | length == 0 then "No findings to report."
    else "| Rule | Severity | Count | Explanation |", "| --- | --- | ---: | --- |",

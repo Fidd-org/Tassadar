@@ -10,6 +10,7 @@ all:
       hosts:
         pxc-bastion:
           ansible_host: {{ inventory_bastion_ip | to_json }}
+          tassadar_private_ip: {{ inventory_bastion_private_ip | to_json }}
           ansible_port: {{ inventory_bastion_port }}
           node_exporter_address: {{ inventory_bastion_private_ip | to_json }}
     pxc:
@@ -17,21 +18,25 @@ all:
 {% for name, address in inventory_pxc_hosts | dictsort %}
         {{ name }}:
           ansible_host: {{ address | to_json }}
+          tassadar_private_ip: {{ address | to_json }}
 {% endfor %}
     flowerca:
       hosts:
         flowerca-1:
           ansible_host: {{ inventory_flowerca_ip | to_json }}
+          tassadar_private_ip: {{ inventory_flowerca_ip | to_json }}
     monitoring:
       children:
         prometheus:
           hosts:
             prometheus-1:
               ansible_host: {{ inventory_monitoring_hosts['prometheus-1'] | to_json }}
+              tassadar_private_ip: {{ inventory_monitoring_hosts['prometheus-1'] | to_json }}
         grafana:
           hosts:
             grafana-1:
               ansible_host: {{ inventory_monitoring_hosts['grafana-1'] | to_json }}
+              tassadar_private_ip: {{ inventory_monitoring_hosts['grafana-1'] | to_json }}
     node_exporter:
       children:
         bastion: {}

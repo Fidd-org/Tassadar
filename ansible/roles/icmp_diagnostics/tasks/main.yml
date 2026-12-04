@@ -1,0 +1,50 @@
+---
+- name: Require a private IPv4 diagnostic address for every managed VM
+  ansible.builtin.assert:
+    that:
+      - hostvars[item].tassadar_private_ip is defined
+      - hostvars[item].tassadar_private_ip is string
+      - >-
+        hostvars[item].tassadar_private_ip is match('^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$')
+      - >-
+        hostvars[item].tassadar_private_ip is match('^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)')
+      - >-
+        (item in groups['bastion'] and hostvars[item].tassadar_private_ip == hostvars[item].node_exporter_address)
+        or (item not in groups['bastion'] and hostvars[item].tassadar_private_ip == hostvars[item].ansible_host)
+    fail_msg: Regenerate inventory with tassadar_private_ip for each VM; ICMP must use valid private IPv4s without a public-address fallback.
+  loop: "{{ ansible_play_hosts_all | sort }}"
+  run_once: true
+
+- name: Require distinct private diagnostic addresses
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_play_hosts_all | map('extract', hostvars, 'tassadar_private_ip') | unique | list | length)
+        == (ansible_play_hosts_all | length)
+    fail_msg: Every managed VM must have a distinct private diagnostic address.
+  run_once: true
+
+- name: Check ICMP from this VM to every other private VM address
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ping
+      - '-4'
+      - '-n'
+      - '-c'
+      - '1'
+      - '-W'
+      - '2'
+      - '-w'
+      - '3'
+      - '-I'
+      - "{{ tassadar_private_ip }}"
+      - "{{ hostvars[item].tassadar_private_ip }}"
+  become: true
+  register: connectivity_icmp
+  changed_when: false
+  retries: 2
+  delay: 1
+  until: connectivity_icmp.rc == 0
+  loop: "{{ ansible_play_hosts_all | difference([inventory_hostname]) | sort }}"
+  loop_control:
+    label: "{{ inventory_hostname }} -> {{ item }} ({{ hostvars[item].tassadar_private_ip }})"

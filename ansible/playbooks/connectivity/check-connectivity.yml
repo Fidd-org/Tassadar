@@ -166,7 +166,11 @@
         fail_msg: Check ssh.socket and ssh.service; the bastion must listen on its configured port and port 22 must be closed.
       when: inventory_hostname in groups['bastion']
 
-    - name: Record successful connectivity only after all authentication and sudo checks finish
+    - name: Verify private ICMP connectivity between all managed VMs
+      ansible.builtin.include_role:
+        name: icmp_diagnostics
+
+    - name: Record successful connectivity only after authentication, sudo and private ICMP checks finish
       ansible.builtin.copy:
         content: "{{ ansible_play_hosts_all | sort | to_json }}"
         dest: "{{ connectivity_summary_path }}"

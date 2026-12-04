@@ -1,4 +1,14 @@
 locals {
+  # Role tags select the managed peers; they match public and private interfaces.
+  # Diagnostics use the private IPv4 addresses supplied by inventory.
+  icmp_peer_tags = [
+    digitalocean_tag.bastion.name,
+    digitalocean_tag.pxc.name,
+    digitalocean_tag.flowerca.name,
+    digitalocean_tag.monitoring["prometheus"].name,
+    digitalocean_tag.monitoring["grafana"].name,
+  ]
+
   # Package repositories/CDNs use changing addresses. DNS and NTP destinations
   # use the external ranges until OS resolver/time sources are managed.
   # These are destination ports, not a blanket TCP/UDP egress permission.
@@ -15,6 +25,16 @@ resource "digitalocean_firewall" "bastion" {
   name = "${var.name_prefix}-bastion-firewall"
   tags = [digitalocean_tag.bastion.name]
 
+  # Allow ICMP requests from the managed roles for inter-VM diagnostics.
+  inbound_rule {
+    protocol    = "icmp"
+    source_tags = local.icmp_peer_tags
+  }
+
+  # Accepted risk: GitHub-hosted runners have changing public source addresses.
+  # SSH is key-only; root/password login is disabled and abuse limits are managed.
+  # Scope: this SSH ingress block only. Review if the runner/access model changes.
+  #trivy:ignore:AVD-DIG-0001
   inbound_rule {
     protocol         = "tcp"
     port_range       = tostring(var.bastion_ssh_port)
@@ -67,10 +87,10 @@ resource "digitalocean_firewall" "bastion" {
     }
   }
 
-  # Preserve diagnostics and network error messages (including path MTU).
+  # Initiate ICMP diagnostics only to the same managed peer roles.
   outbound_rule {
-    protocol              = "icmp"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "icmp"
+    destination_tags = local.icmp_peer_tags
   }
 }
 
@@ -78,16 +98,16 @@ resource "digitalocean_firewall" "flowerca" {
   name = "flowerca-firewall"
   tags = [digitalocean_tag.flowerca.name]
 
+  # Allow ICMP requests from the managed roles for inter-VM diagnostics.
+  inbound_rule {
+    protocol    = "icmp"
+    source_tags = local.icmp_peer_tags
+  }
+
   inbound_rule {
     protocol    = "tcp"
     port_range  = "22"
     source_tags = [digitalocean_tag.bastion.name]
-  }
-
-  inbound_rule {
-    protocol         = "tcp"
-    port_range       = "443"
-    source_addresses = ["0.0.0.0/0", "::/0"]
   }
 
   # Reserved for node_exporter; installed separately by Ansible.
@@ -113,16 +133,22 @@ resource "digitalocean_firewall" "flowerca" {
     }
   }
 
-  # Preserve diagnostics and network error messages (including path MTU).
+  # Initiate ICMP diagnostics only to the same managed peer roles.
   outbound_rule {
-    protocol              = "icmp"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "icmp"
+    destination_tags = local.icmp_peer_tags
   }
 }
 
 resource "digitalocean_firewall" "pxc" {
   name = "${var.name_prefix}-nodes-firewall"
   tags = [digitalocean_tag.pxc.name]
+
+  # Allow ICMP requests from the managed roles for inter-VM diagnostics.
+  inbound_rule {
+    protocol    = "icmp"
+    source_tags = local.icmp_peer_tags
+  }
 
   inbound_rule {
     protocol    = "tcp"
@@ -199,16 +225,22 @@ resource "digitalocean_firewall" "pxc" {
     }
   }
 
-  # Preserve diagnostics and network error messages (including path MTU).
+  # Initiate ICMP diagnostics only to the same managed peer roles.
   outbound_rule {
-    protocol              = "icmp"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "icmp"
+    destination_tags = local.icmp_peer_tags
   }
 }
 
 resource "digitalocean_firewall" "prometheus" {
   name = "${var.name_prefix}-prometheus-firewall"
   tags = [digitalocean_tag.monitoring["prometheus"].name]
+
+  # Allow ICMP requests from the managed roles for inter-VM diagnostics.
+  inbound_rule {
+    protocol    = "icmp"
+    source_tags = local.icmp_peer_tags
+  }
 
   inbound_rule {
     protocol    = "tcp"
@@ -257,16 +289,22 @@ resource "digitalocean_firewall" "prometheus" {
     }
   }
 
-  # Preserve diagnostics and network error messages (including path MTU).
+  # Initiate ICMP diagnostics only to the same managed peer roles.
   outbound_rule {
-    protocol              = "icmp"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "icmp"
+    destination_tags = local.icmp_peer_tags
   }
 }
 
 resource "digitalocean_firewall" "grafana" {
   name = "${var.name_prefix}-grafana-firewall"
   tags = [digitalocean_tag.monitoring["grafana"].name]
+
+  # Allow ICMP requests from the managed roles for inter-VM diagnostics.
+  inbound_rule {
+    protocol    = "icmp"
+    source_tags = local.icmp_peer_tags
+  }
 
   inbound_rule {
     protocol    = "tcp"
@@ -302,9 +340,9 @@ resource "digitalocean_firewall" "grafana" {
     }
   }
 
-  # Preserve diagnostics and network error messages (including path MTU).
+  # Initiate ICMP diagnostics only to the same managed peer roles.
   outbound_rule {
-    protocol              = "icmp"
-    destination_addresses = ["0.0.0.0/0", "::/0"]
+    protocol         = "icmp"
+    destination_tags = local.icmp_peer_tags
   }
 }

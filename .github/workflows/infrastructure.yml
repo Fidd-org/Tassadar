@@ -235,7 +235,7 @@ jobs:
           ANSIBLE_CONFIG: ${{ github.workspace }}/ansible/ansible.cfg
         run: ansible-playbook -i "$RUNNER_TEMP/tassadar-ansible/inventory.yml" playbooks/security/bastion.yml
 
-      - name: Check SSH and Python on every VM
+      - name: Check SSH, Python and private ICMP on every VM
         id: connectivity
         if: inputs.operation == 'check' || (inputs.operation == 'apply' && inputs.deploy_monitoring)
         working-directory: ansible
@@ -371,7 +371,7 @@ jobs:
             echo "| SSH identity | $SSH_OUTCOME |"
             echo "| Inventory | $INVENTORY_OUTCOME |"
             echo "| Bastion Fail2ban installation and verification | $FAIL2BAN_OUTCOME |"
-            echo "| SSH and Python connectivity | $CONNECTIVITY_OUTCOME |"
+            echo "| SSH, Python and private ICMP connectivity | $CONNECTIVITY_OUTCOME |"
             echo "| Node Exporter deployment | $NODE_EXPORTER_OUTCOME |"
             echo "| Prometheus deployment | $PROMETHEUS_OUTCOME |"
             echo "| Grafana deployment | $GRAFANA_OUTCOME |"
@@ -403,7 +403,7 @@ jobs:
               echo '**Destroy plan completed. No resources were deleted.**'
               echo 'To delete the infrastructure, run destroy with destroy_confirmation set to DESTROY.'
             elif [[ "$OPERATION" == check && "$CONNECTIVITY_OUTCOME" == success && "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
-              echo "**SSH and Python checks completed on $HOST_COUNT hosts.**"
+              echo "**SSH, Python and private ICMP checks completed on $HOST_COUNT hosts.**"
               echo 'This does not verify database or monitoring service health.'
             elif [[ "$OPERATION" == apply && "$DEPLOY_MONITORING" == false &&
                     "$REQUEST_OUTCOME" == success && "$APPLY_OUTCOME" == success &&
@@ -419,7 +419,7 @@ jobs:
                     "$VERIFY_PROMETHEUS_OUTCOME" == success && "$VERIFY_GRAFANA_OUTCOME" == success &&
                     "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Infrastructure and monitoring deployment completed.**'
-              echo "SSH/Python checked on $HOST_COUNT hosts; bastion Fail2ban, host metrics, the Grafana data source and dashboard verified."
+              echo "SSH/Python and private ICMP checked on $HOST_COUNT hosts; bastion Fail2ban, host metrics, the Grafana data source and dashboard verified."
             elif [[ "$OPERATION" == plan && "$PLAN_OUTCOME" == success && "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Plan completed. Apply was not requested.**'
             else

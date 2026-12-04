@@ -1,6 +1,6 @@
 # Ansible playbooks
 
-- [connectivity/](playbooks/connectivity/) generates inventory and checks SSH connectivity.
+- [connectivity/](playbooks/connectivity/) generates inventory and checks SSH and private ICMP connectivity.
 - [security/](playbooks/security/) installs and verifies Fail2ban on the bastion only.
 - [monitoring/](playbooks/monitoring/) installs and verifies Node Exporter, Prometheus and Grafana.
 - [pxc/](playbooks/pxc/) deploys and verifies PXC and contains the recovery playbooks.
@@ -64,6 +64,9 @@ Bastion cloud-init sets its SSH port and key-only policy, limits unauthenticated
 connections, resets Ubuntu 24.04 `ssh.socket` listeners, validates `sshd`, reloads
 systemd and restarts the socket and service. Connectivity checks the real server
 port, effective policy/limits and absence of a TCP listener on 22 on the bastion.
+Each generated host also has `tassadar_private_ip` from the state outputs;
+the bastion keeps its public `ansible_host` for SSH and a separate private address
+for ICMP and metrics.
 Changing cloud-init/port can replace the bastion VM; inspect the plan. This is
 fresh-VM configuration, not an in-place migration of an existing bastion.
 
@@ -92,6 +95,21 @@ It requires all seven expected hosts and role groups, waits for SSH/Python
 (up to 300 seconds per host), then verifies Ansible ping, the `ansible` login,
 noninteractive sudo and the key-only SSH/root-login policy on every VM, including
 `Match` rules for `ansible` and `root` at the actual connection addresses.
+The `icmp_diagnostics` role then requires valid, distinct private IPv4 addresses
+and checks every other VM from each host using `/usr/bin/ping` (`iputils-ping`,
+part of the standard Ubuntu minimal packages). It sends one IPv4 echo request
+per direction with a 2-second response timeout, a 3-second deadline and bounded
+retries on failure. Each command binds its private source address with `-I`;
+targets also come only from private inventory addresses. Seven VMs produce 42
+directed probes; missing/public/duplicate addresses and failed probes stop the
+check before success is recorded. Ansible's own ping only tests SSH/Python.
+
+The firewall accepts ICMP from the managed role tags, which match public and
+private interfaces. Outbound ICMP uses the same peer tags; the probes verify only
+private-address paths. Initiating ICMP to arbitrary external addresses is not
+permitted by these rules. External network-error/MTU handling and real
+DigitalOcean packet filtering still need a live check after apply.
+
 Empty/partial inventory, partial host selection, unavailable SSH, missing Python
 or invalid sudo/SSH policy fail the check. No services or packages are installed.
 GitHub Actions exposes the same check operation with controller-only temporary
