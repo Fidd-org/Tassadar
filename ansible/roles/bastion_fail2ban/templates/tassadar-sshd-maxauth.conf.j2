@@ -4,5 +4,5 @@ before = common.conf
 
 [Definition]
 _daemon = sshd(?:-session)?
-failregex = ^%(__prefix_line)smaximum authentication attempts exceeded for (?:invalid user )?.+ from <ADDR> port \d+ ssh\d+(?: \[preauth\])?$
+failregex = ^%(__prefix_line)s(?:error: )?maximum authentication attempts exceeded for (?:invalid user )?.+ from <ADDR> port \d+ ssh\d+(?: \[preauth\])?$
 ignoreregex =
