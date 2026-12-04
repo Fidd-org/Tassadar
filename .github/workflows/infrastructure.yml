@@ -34,8 +34,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validation:
+    if: inputs.operation == 'apply' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Same-commit local reference; pinned Actionlint does not support the newer $/ syntax.
+    uses: ./.github/workflows/validate-code.yml # zizmor: ignore[self-repository] Compatibility with pinned Actionlint; no mutable remote ref.
+
   infrastructure:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: validation
+    if: >-
+      always() && !cancelled() &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      ((inputs.operation == 'apply' && needs.validation.result == 'success') ||
+       (inputs.operation != 'apply' && needs.validation.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:

@@ -120,7 +120,10 @@ No manual IP addresses or `ANSIBLE_KNOWN_HOSTS` Secret are required.
 
 ## Automatic code checks
 
-`Validate code` runs on pull requests and pushes to `master`. It checks OpenTofu
+`Validate code` runs on pull requests, pushes to `master`, and as a required
+reusable workflow before infrastructure `apply`. Apply uses the same commit
+and starts only after all seven validation jobs succeed. Plan, check and destroy
+remain available without this gate. It checks OpenTofu
 format/configuration, parses Ansible source YAML and syntax-checks playbooks.
 ShellCheck analyzes shell scripts; Actionlint checks workflows and inline shell;
 Zizmor checks workflow security offline. Gitleaks scans committed history for
@@ -202,7 +205,12 @@ both check the planned sizes against DigitalOcean region availability and show
 available alternatives with the same CPU/RAM and their prices. An unavailable
 size fails before apply. This check cannot reserve capacity or prevent it from
 changing between the check and VM creation. Both reject deletion,
-replacement or removal from state of PXC data volumes. Full deletion is only
+replacement or removal from state of PXC data volumes. Existing PXC VMs and
+data attachments must remain unchanged: only initial create and no-op are
+accepted, including resources renamed with a moved block. VM updates,
+replacements and disk reattachments require separate single-node maintenance;
+there is no ordinary-apply override. An automated VM maintenance workflow is
+not implemented yet. Full deletion is only
 available through the explicit destroy operations; this guard does not cover
 manual OpenTofu commands outside the workflow.
 Plan needs no private SSH key or service passwords; check needs no service

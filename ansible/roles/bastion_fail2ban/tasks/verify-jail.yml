@@ -47,6 +47,7 @@
 - name: Require the systemd backend to monitor Ubuntu SSH logs
   ansible.builtin.assert:
     that:
-      - "'_SYSTEMD_UNIT=ssh.service' in bastion_fail2ban_journal.stdout"
-      - "'_COMM=sshd' in bastion_fail2ban_journal.stdout"
-    fail_msg: The SSH jail must read the systemd journal for the Ubuntu SSH service.
+      - >-
+        bastion_fail2ban_journal.stdout_lines | map('trim') | list ==
+        ['Current match filter:', '_SYSTEMD_UNIT=ssh.service']
+    fail_msg: The SSH jail must read only the Ubuntu SSH service journal.

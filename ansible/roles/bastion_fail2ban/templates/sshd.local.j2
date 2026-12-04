@@ -9,7 +9,7 @@
 enabled = true
 backend = systemd
 filter = {{ filter_name }}
-journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd + _COMM=sshd-session
+journalmatch = _SYSTEMD_UNIT=ssh.service
 port = {{ ansible_port | int }}
 protocol = tcp
 action = nftables[type=multiport, name={{ action_name }}, port="{{ ansible_port | int }}", protocol=tcp]

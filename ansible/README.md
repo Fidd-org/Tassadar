@@ -308,7 +308,13 @@ lost, use OpenTofu first to replace that Droplet, reattach its data volume, and
 regenerate `inventory.yml`. Do not use this playbook for a full-cluster outage;
 that procedure must select a safe bootstrap node from Galera recovery state.
 
-For example, inspect the replacement plan before applying it:
+Ordinary infrastructure plan/apply rejects changes to existing PXC VMs and
+attachments. The direct commands below are manual maintenance and bypass that
+workflow guard; an automated replacement workflow is not implemented yet.
+Proceed only when both survivors are Primary and Synced. Replace one node,
+complete recovery and monitoring verification, then consider another node.
+
+For this single-node maintenance, inspect the replacement plan before applying it:
 
 ```bash
 cd ../tofu

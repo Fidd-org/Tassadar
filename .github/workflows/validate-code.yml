@@ -2,6 +2,7 @@ name: Validate code
 run-name: "Validate code | ${{ github.event.pull_request.title || github.event.head_commit.message || github.sha }}"
 
 on:
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
@@ -11,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tassadar-validation-${{ github.event.pull_request.number || github.ref }}
+  group: tassadar-validation-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
   cancel-in-progress: true
 
 jobs:
@@ -33,6 +34,9 @@ jobs:
 
       - name: Check formatting and configuration without the state backend
         run: bash .github/scripts/validate-opentofu.sh
+
+      - name: Test infrastructure plan safety without cloud credentials
+        run: bash .github/tests/test-plan-infrastructure.sh
 
   ansible:
     name: Ansible validation
