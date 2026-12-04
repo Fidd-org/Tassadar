@@ -24,7 +24,7 @@ locals {
       EOT
     }]
     runcmd = [
-      ["/bin/sh", "-ec", "/usr/sbin/sshd -t; systemctl reload ssh"],
+      ["/bin/sh", "-ec", "/usr/bin/install -d -o root -g root -m 0755 /run/sshd; /usr/sbin/sshd -t; systemctl reload ssh"],
     ]
   }
 
@@ -45,7 +45,7 @@ locals {
     }])
     runcmd = [[
       "/bin/sh", "-ec",
-      "/usr/sbin/sshd -t; systemctl disable --now ssh.socket; systemctl enable ssh.service; systemctl restart ssh.service",
+      "/usr/bin/install -d -o root -g root -m 0755 /run/sshd; /usr/sbin/sshd -t; systemctl disable --now ssh.socket; systemctl enable ssh.service; systemctl restart ssh.service",
     ]]
   }))}"
 }
