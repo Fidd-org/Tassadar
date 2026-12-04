@@ -44,6 +44,12 @@ report="$(jq -cn --argjson sizes "$sizes" --argjson requests "$requests" '
     {region: $r.region, slug: $r.slug, count: $r.count,
      available: ($wanted != null and $wanted.available == true and (($wanted.regions // []) | index($r.region)) != null),
      price_monthly: $wanted.price_monthly,
+     available_flag: $wanted.available,
+     supported_regions: ($wanted.regions // []),
+     alternatives_any_region: ([$sizes[] | select(.available == true and ((.regions // []) | length) > 0)
+       | select(if $wanted != null then .memory == $wanted.memory and .vcpus == $wanted.vcpus
+                else .memory <= 4096 and .vcpus <= 2 end)
+       | {slug, memory, vcpus, price_monthly, price_hourly, regions}] | sort_by(.price_monthly) | .[:10]),
      alternatives: ([$sizes[] | select(.available == true and (.regions | index($r.region)) != null)
        | select(if $wanted != null then .memory == $wanted.memory and .vcpus == $wanted.vcpus
                 else .memory <= 4096 and .vcpus <= 2 end)
