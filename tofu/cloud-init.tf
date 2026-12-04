@@ -42,20 +42,10 @@ locals {
         MaxAuthTries 3
         MaxStartups 20:30:60
       EOT
-      }, {
-      # Reset Ubuntu's socket listeners as well as sshd's configured port.
-      path        = "/etc/systemd/system/ssh.socket.d/zz-tassadar.conf"
-      owner       = "root:root"
-      permissions = "0644"
-      content     = <<-EOT
-        [Socket]
-        ListenStream=
-        ListenStream=0.0.0.0:${var.bastion_ssh_port}
-      EOT
     }])
     runcmd = [[
       "/bin/sh", "-ec",
-      "/usr/sbin/sshd -t; systemctl enable ssh.socket; systemctl daemon-reload; systemctl restart ssh.socket ssh.service",
+      "/usr/sbin/sshd -t; systemctl disable --now ssh.socket; systemctl enable ssh.service; systemctl restart ssh.service",
     ]]
   }))}"
 }
