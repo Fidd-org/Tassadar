@@ -273,7 +273,8 @@ concurrency group across both workflows, so infrastructure changes, PXC
 operations and destroy cannot run together.
 
 Full destroy deletes the VMs, PXC data volumes and monitoring data.
-The existing Spaces bucket and default VPC are retained. A failed or canceled
+The managed VPC is deleted after its VMs. The existing Spaces bucket is retained.
+A failed or canceled
 destroy can leave partial deletion. On failure, the workflow makes one retry
 with a fresh destroy plan; a second failure remains an error. Check the Summary
 for attempts and the final state verification.
