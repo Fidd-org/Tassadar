@@ -9,6 +9,9 @@ locals {
     digitalocean_tag.monitoring["grafana"].name,
   ]
 
+  # The image may use the VPC-local resolver; allow only its exact address.
+  vpc_dns_resolver_cidr = "${cidrhost(digitalocean_vpc.pxc.ip_range, -2)}/32"
+
   # Package repositories/CDNs use changing addresses. DNS and NTP destinations
   # use the external ranges until OS resolver/time sources are managed.
   # These are destination ports, not a blanket TCP/UDP egress permission.
@@ -83,7 +86,7 @@ resource "digitalocean_firewall" "bastion" {
     content {
       protocol              = outbound_rule.value.protocol
       port_range            = outbound_rule.value.port
-      destination_addresses = local.internet_egress_destinations
+      destination_addresses = outbound_rule.value.port == "53" ? concat(local.internet_egress_destinations, [local.vpc_dns_resolver_cidr]) : local.internet_egress_destinations
     }
   }
 
@@ -129,7 +132,7 @@ resource "digitalocean_firewall" "flowerca" {
     content {
       protocol              = outbound_rule.value.protocol
       port_range            = outbound_rule.value.port
-      destination_addresses = local.internet_egress_destinations
+      destination_addresses = outbound_rule.value.port == "53" ? concat(local.internet_egress_destinations, [local.vpc_dns_resolver_cidr]) : local.internet_egress_destinations
     }
   }
 
@@ -221,7 +224,7 @@ resource "digitalocean_firewall" "pxc" {
     content {
       protocol              = outbound_rule.value.protocol
       port_range            = outbound_rule.value.port
-      destination_addresses = local.internet_egress_destinations
+      destination_addresses = outbound_rule.value.port == "53" ? concat(local.internet_egress_destinations, [local.vpc_dns_resolver_cidr]) : local.internet_egress_destinations
     }
   }
 
@@ -285,7 +288,7 @@ resource "digitalocean_firewall" "prometheus" {
     content {
       protocol              = outbound_rule.value.protocol
       port_range            = outbound_rule.value.port
-      destination_addresses = local.internet_egress_destinations
+      destination_addresses = outbound_rule.value.port == "53" ? concat(local.internet_egress_destinations, [local.vpc_dns_resolver_cidr]) : local.internet_egress_destinations
     }
   }
 
@@ -336,7 +339,7 @@ resource "digitalocean_firewall" "grafana" {
     content {
       protocol              = outbound_rule.value.protocol
       port_range            = outbound_rule.value.port
-      destination_addresses = local.internet_egress_destinations
+      destination_addresses = outbound_rule.value.port == "53" ? concat(local.internet_egress_destinations, [local.vpc_dns_resolver_cidr]) : local.internet_egress_destinations
     }
   }
 

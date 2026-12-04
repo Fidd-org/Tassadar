@@ -16,6 +16,9 @@ Ansible connects to private VM addresses through the bastion. Inventory is
 generated from state automatically. Grafana, Prometheus and exporters use
 private addresses; access the UI through an SSH tunnel.
 
+DNS egress also permits TCP/UDP 53 to the exact VPC-local resolver address,
+calculated from the managed network CIDR.
+
 Standard Droplets retain public networking alongside the VPC interface. Cloud
 Firewalls restrict SSH on internal VMs to the bastion. FlowerCA has no public
 HTTPS ingress until its application is deployed. The bastion is an SSH proxy,
