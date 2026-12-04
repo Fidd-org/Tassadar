@@ -3,7 +3,7 @@ resource "digitalocean_droplet" "flowerca" {
   image      = local.flowerca_config.image
   region     = var.region
   size       = local.flowerca_config.size
-  vpc_uuid   = digitalocean_vpc.pxc.id
+  vpc_uuid   = data.digitalocean_vpc.pxc.id
   ssh_keys   = [local.admin_ssh_key.fingerprint]
   monitoring = true
   tags       = [digitalocean_tag.flowerca.name]

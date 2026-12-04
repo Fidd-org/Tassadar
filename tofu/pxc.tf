@@ -16,7 +16,7 @@ resource "digitalocean_droplet" "pxc" {
   image      = local.pxc_config.image
   region     = var.region
   size       = local.pxc_config.size
-  vpc_uuid   = digitalocean_vpc.pxc.id
+  vpc_uuid   = data.digitalocean_vpc.pxc.id
   ssh_keys   = [local.admin_ssh_key.fingerprint]
   monitoring = true
   tags       = [digitalocean_tag.pxc.name]

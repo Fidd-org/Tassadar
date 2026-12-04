@@ -11,7 +11,7 @@ resource "digitalocean_droplet" "monitoring" {
   image      = each.value.image
   region     = var.region
   size       = each.value.size
-  vpc_uuid   = digitalocean_vpc.pxc.id
+  vpc_uuid   = data.digitalocean_vpc.pxc.id
   ssh_keys   = [local.admin_ssh_key.fingerprint]
   monitoring = true
   tags       = [digitalocean_tag.monitoring[each.key].name]

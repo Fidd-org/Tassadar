@@ -397,7 +397,7 @@ jobs:
                     "$STATE_EMPTY" == true && "$CLEANUP_SSH_OUTCOME" == success &&
                     "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Infrastructure destroyed; remote state is empty.**'
-              echo 'The managed VPC is deleted; the existing Spaces backend is retained.'
+              echo 'The regional default VPC and existing Spaces backend are retained.'
             elif [[ "$OPERATION" == destroy-plan && "$PLAN_OUTCOME" == success &&
                     "$CLEANUP_SSH_OUTCOME" == success && "$CLEANUP_INFRA_OUTCOME" == success ]]; then
               echo '**Destroy plan completed. No resources were deleted.**'

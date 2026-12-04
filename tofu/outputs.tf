@@ -1,6 +1,6 @@
 output "network_id" {
-  description = "ID of the managed Tassadar VPC network."
-  value       = digitalocean_vpc.pxc.id
+  description = "ID of the region's default VPC network."
+  value       = data.digitalocean_vpc.pxc.id
 }
 
 output "firewall_ids" {

@@ -16,8 +16,11 @@ Ansible connects to private VM addresses through the bastion. Inventory is
 generated from state automatically. Grafana, Prometheus and exporters use
 private addresses; access the UI through an SSH tunnel.
 
+Before deploying in a new region, initialize its default VPC in DigitalOcean.
+The default VPC is retained outside workload state.
+
 Egress also permits TCP/UDP 53 and TCP 80 to the exact VPC-local DNS and
-Ubuntu mirror address, calculated from the managed network CIDR.
+Ubuntu mirror address, calculated from the default VPC CIDR.
 
 Standard Droplets retain public networking alongside the VPC interface. Cloud
 Firewalls restrict SSH on internal VMs to the bastion. FlowerCA has no public
@@ -276,7 +279,7 @@ concurrency group across both workflows, so infrastructure changes, PXC
 operations and destroy cannot run together.
 
 Full destroy deletes the VMs, PXC data volumes and monitoring data.
-The managed VPC is deleted after its VMs. The existing Spaces bucket is retained.
+The regional default VPC and existing Spaces bucket are retained.
 A failed or canceled
 destroy can leave partial deletion. On failure, the workflow makes one retry
 with a fresh destroy plan; a second failure remains an error. Check the Summary

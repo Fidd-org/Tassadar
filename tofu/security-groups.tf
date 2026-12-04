@@ -10,7 +10,7 @@ locals {
   ]
 
   # The image uses the VPC-local DNS resolver and package mirror at this address.
-  vpc_platform_cidr = "${cidrhost(digitalocean_vpc.pxc.ip_range, -2)}/32"
+  vpc_platform_cidr = "${cidrhost(data.digitalocean_vpc.pxc.ip_range, -2)}/32"
 
   # Package repositories/CDNs use changing addresses. DNS and NTP destinations
   # use the external ranges until OS resolver/time sources are managed.
