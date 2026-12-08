@@ -1,0 +1,45 @@
+---
+- name: Require an explicitly supported engine
+  ansible.builtin.assert:
+    that:
+      - pxc_container_engine in ['docker', 'podman']
+    fail_msg: Set pxc_container_engine to docker or podman.
+
+- name: Inspect existing PXC engine definitions without changing services
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - /etc/tassadar/pxc/container-engine
+    - /etc/containers/systemd/pxc.container
+    - /etc/containers/systemd/pxc-bootstrap.container
+    - /etc/systemd/system/pxc.service
+    - /etc/systemd/system/pxc-bootstrap.service
+  register: pxc_engine_paths
+
+- name: Require root-owned regular engine definitions
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg | default(false) and item.stat.uid == 0)
+    fail_msg: Existing PXC engine metadata must be a root-owned regular file.
+  loop: "{{ pxc_engine_paths.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Read the persisted engine selection
+  ansible.builtin.slurp:
+    src: /etc/tassadar/pxc/container-engine
+  register: pxc_engine_marker
+  when: pxc_engine_paths.results[0].stat.exists
+
+- name: Decode the existing engine selection
+  ansible.builtin.set_fact:
+    pxc_engine_recorded: "{{ pxc_engine_marker.content | b64decode | trim if pxc_engine_paths.results[0].stat.exists else '' }}"
+    pxc_engine_podman_present: "{{ pxc_engine_paths.results[1].stat.exists or pxc_engine_paths.results[2].stat.exists }}"
+    pxc_engine_docker_present: "{{ pxc_engine_paths.results[3].stat.exists or pxc_engine_paths.results[4].stat.exists }}"
+    pxc_engine_marker_present: "{{ pxc_engine_paths.results[0].stat.exists }}"
+
+- name: Refuse implicit conversion or conflicting engine definitions
+  ansible.builtin.import_tasks: engine-guard.yml

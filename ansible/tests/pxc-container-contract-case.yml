@@ -1,0 +1,46 @@
+---
+# Synthetic platform facts only; these tests never gather/claim the host's real platform.
+- name: Set a complete input fixture for the actual runtime contract
+  ansible.builtin.set_fact:
+    ansible_facts: "{{ pxc_platform_fixture | combine(pxc_contract_case.facts | default({})) }}"
+    pxc_container_engine: "{{ pxc_contract_case.engine | default('podman') }}"
+    pxc_container_image: "{{ pxc_contract_case.image | default(pxc_contract_image_fixture) }}"
+    pxc_container_expected_version: "{{ pxc_contract_case.version | default('8.0.46') }}"
+    pxc_container_uid: "{{ pxc_contract_case.uid | default(1001) }}"
+    pxc_podman_runtime: "{{ pxc_contract_case.runtime | default('runc') }}"
+    pxc_podman_log_mount: "{{ pxc_contract_case.log_mount | default('type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true') }}"
+    pxc_container_cli: "{{ pxc_contract_case.cli | default(['/usr/bin/docker', '--host=unix:///var/run/docker.sock'] if pxc_contract_case.engine | default('podman') == 'docker' else ['/usr/bin/podman']) }}"
+    pxc_container_probe_args: "{{ ['--runtime=runc'] + (['--image-volume=ignore'] if pxc_contract_case.engine | default('podman') == 'podman' else []) }}"
+    pxc_container_log_args: "{{ ['--tmpfs=/var/log/mysql:rw,mode=0750,uid=1001,gid=1001'] if pxc_contract_case.engine | default('podman') == 'docker' else ['--mount=type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true'] }}"
+    pxc_mysql_datadir: "{{ pxc_contract_case.datadir | default('/var/lib/mysql') }}"
+    pxc_data_device: "{{ pxc_contract_case.device | default('/dev/disk/by-id/scsi-0DO_Volume_pxc-1-data') }}"
+    pxc_data_filesystem: ext4
+    pxc_provider: "{{ pxc_contract_case.provider | default('/usr/lib64/galera4/libgalera_smm.so') }}"
+    pxc_sst_method: xtrabackup-v2
+    pxc_mysql_client: /usr/local/bin/tassadar-pxc-mysql
+    pxc_service: "{{ pxc_contract_case.service | default('pxc.service') }}"
+    pxc_bootstrap_service: pxc-bootstrap.service
+    pxc_contract_case_rejected: false
+
+- name: Execute the actual pre-installation contract
+  block:
+    - ansible.builtin.import_tasks: ../roles/pxc_container/tasks/contract.yml
+  rescue:
+    - name: Require only the expected input rejection
+      ansible.builtin.assert:
+        that:
+          - not pxc_contract_case.accepted
+          - ansible_failed_task.name == 'Require rootful containers on the supported PXC platform'
+          - "'digest-pinned Percona image' in ansible_failed_result.msg"
+    - name: Record the expected rejection
+      ansible.builtin.set_fact:
+        pxc_contract_case_rejected: true
+
+- name: Require the expected runtime contract result
+  ansible.builtin.assert:
+    that:
+      - pxc_contract_case_rejected == (not pxc_contract_case.accepted)
+
+- name: Report the verified runtime contract case
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_contract_case.name }}"

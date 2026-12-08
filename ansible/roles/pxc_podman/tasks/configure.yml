@@ -1,0 +1,23 @@
+---
+- name: Create the root-owned Quadlet directory
+  ansible.builtin.file:
+    path: /etc/containers/systemd
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Render separate normal and bootstrap Quadlet units
+  ansible.builtin.template:
+    src: pxc.container.j2
+    dest: "/etc/containers/systemd/{{ 'pxc-bootstrap' if item else 'pxc' }}.container"
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    pxc_podman_bootstrap: "{{ item }}"
+  loop: [false, true]
+
+- name: Generate the systemd units without starting or restarting PXC
+  ansible.builtin.systemd_service:
+    daemon_reload: true

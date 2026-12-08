@@ -1,7 +1,7 @@
 ---
 - name: Read wsrep health status
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SHOW STATUS WHERE Variable_name IN
     ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment', 'wsrep_connected', 'wsrep_ready', 'wsrep_cluster_state_uuid');"
@@ -61,7 +61,7 @@
 
 - name: Create replication test database
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --execute="CREATE DATABASE IF NOT EXISTS percona;"
   environment:
     MYSQL_PWD: "{{ pxc_root_password }}"
@@ -74,7 +74,7 @@
 
 - name: Create replication test table
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --execute="CREATE TABLE IF NOT EXISTS percona.example (
     node_id INT PRIMARY KEY,
     node_name VARCHAR(30)
@@ -90,7 +90,7 @@
 
 - name: Reset replication test rows
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --execute="DELETE FROM percona.example;"
   environment:
     MYSQL_PWD: "{{ pxc_root_password }}"
@@ -103,7 +103,7 @@
 
 - name: Insert one replication test row on each PXC node
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --execute="INSERT INTO percona.example (node_id, node_name)
     VALUES ({{ pxc_writer_index + 1 }}, '{{ pxc_writer }}')
     ON DUPLICATE KEY UPDATE node_name = VALUES(node_name);"
@@ -122,7 +122,7 @@
 
 - name: Read all replication test rows from each PXC node
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SELECT node_id, node_name FROM percona.example ORDER BY node_id;"
   environment:

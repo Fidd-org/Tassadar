@@ -1,0 +1,38 @@
+---
+# Manual dependency regression: real user systemd; Docker/MySQL processes are stubs.
+# No cloud, container engine, database, production mount, or privileged unit is used.
+- name: Test Docker PXC unit dependencies with an isolated user systemd manager
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_container_engine: docker
+    pxc_data_device: /dev/disk/by-id/scsi-0DO_Volume_pxc-1-data
+  pre_tasks:
+    - name: Load the production unit defaults without touching a database
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+    - name: Require execution rather than a skipped check-mode test
+      ansible.builtin.assert:
+        that: [not ansible_check_mode]
+    - name: Require an accessible running user systemd manager
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, default.target]
+      changed_when: false
+  tasks:
+    - name: Exercise actual rendered production unit dependencies
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/pxc-docker-systemd.py"
+        stdin: >-
+          {{ {'normal': lookup('ansible.builtin.template', playbook_dir ~ '/../roles/pxc_docker/templates/pxc.service.j2',
+                              template_vars={'pxc_docker_bootstrap': false}),
+              'bootstrap': lookup('ansible.builtin.template', playbook_dir ~ '/../roles/pxc_docker/templates/pxc.service.j2',
+                                 template_vars={'pxc_docker_bootstrap': true})} | to_json }}
+      register: pxc_systemd_test
+      changed_when: false
+    - name: Report the tested lifecycle cases and coverage limits
+      ansible.builtin.debug:
+        msg: "{{ pxc_systemd_test.stdout | from_json }}"

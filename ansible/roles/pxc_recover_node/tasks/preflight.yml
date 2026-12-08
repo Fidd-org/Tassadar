@@ -23,7 +23,7 @@
 
 - name: Read wsrep status from survivor nodes
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SHOW STATUS WHERE Variable_name IN
     ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment',
@@ -82,7 +82,7 @@
 
 - name: Probe the recovery node wsrep status
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SHOW STATUS WHERE Variable_name IN
     ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment',
@@ -117,3 +117,9 @@
   no_log: true
 - name: Check recovery node connectivity before preparing or stopping MySQL
   ansible.builtin.include_tasks: network.yml
+
+- name: Record recovery authorization only after all survivor and network checks
+  ansible.builtin.set_fact:
+    pxc_recovery_validated: true
+  delegate_to: "{{ pxc_recovery_node }}"
+  delegate_facts: true

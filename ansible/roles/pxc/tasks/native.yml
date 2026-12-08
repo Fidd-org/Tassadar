@@ -1,0 +1,217 @@
+# Retained during migration; not called by the Podman path.
+---
+- name: Validate target hosts
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == "Ubuntu"
+      - groups['pxc'] | length == 3
+      - inventory_hostname is match('^pxc-[123]$')
+      - pxc_root_password | length >= 12
+    fail_msg: "Expected Ubuntu hosts pxc-1..pxc-3 and root password with at least 12 chars."
+  no_log: true
+
+- name: Validate the password before passing it to the Percona installer
+  ansible.builtin.import_role:
+    name: pxc_preflight
+    tasks_from: credentials
+
+- name: Wait for cloud-init to finish
+  ansible.builtin.command: cloud-init status --wait
+  changed_when: false
+
+- name: Install Percona repository and filesystem prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - debconf-utils
+      - e2fsprogs
+      - gnupg2
+      - lsb-release
+      - util-linux
+      - wget
+    state: present
+    update_cache: true
+    lock_timeout: 300
+
+- name: Download and verify the pinned Percona repository package
+  ansible.builtin.import_tasks: download-release.yml
+
+- name: Install percona-release package
+  ansible.builtin.apt:
+    deb: "{{ pxc_release_package_path }}"
+    state: present
+    lock_timeout: 300
+
+- name: Enable Percona XtraDB Cluster repository
+  ansible.builtin.command: "percona-release setup {{ pxc_repo }}"
+  register: pxc_repo_setup
+  changed_when: "'already' not in (pxc_repo_setup.stdout | lower)"
+
+- name: Refresh apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    lock_timeout: 300
+
+- name: Wait for the dedicated PXC data disk
+  ansible.builtin.wait_for:
+    path: "{{ pxc_data_device }}"
+    timeout: 60
+
+- name: Read PXC data disk filesystem
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - --noheadings
+      - --output
+      - FSTYPE
+      - "{{ pxc_data_device }}"
+  register: pxc_data_filesystem_probe
+  changed_when: false
+
+- name: Accept only an empty or ext4 PXC data disk
+  ansible.builtin.assert:
+    that:
+      - pxc_data_filesystem_probe.stdout | trim in ['', pxc_data_filesystem]
+    fail_msg: >-
+      {{ pxc_data_device }} contains an unexpected filesystem.
+      Refusing to format it.
+
+- name: Read the data device identity before storage preparation
+  ansible.builtin.command:
+    argv: [lsblk, --nodeps, --noheadings, --output, "MAJ:MIN", "{{ pxc_data_device }}"]
+  register: pxc_volume_identity
+  changed_when: false
+
+- name: Inspect current volume mounts before any filesystem changes
+  ansible.builtin.command:
+    argv: [lsblk, --nodeps, --noheadings, --output, MOUNTPOINTS, "{{ pxc_data_device }}"]
+  register: pxc_install_mounts
+  changed_when: false
+
+- name: Refuse unknown or multiple data-volume mounts
+  ansible.builtin.assert:
+    that:
+      - >-
+        (pxc_install_mounts.stdout_lines | map('trim') | reject('equalto', '') | list)
+        in [[], [pxc_mysql_datadir], [pxc_do_automount_path]]
+    fail_msg: The data volume is mounted at an unknown or multiple locations.
+
+- name: Prepare an empty DigitalOcean automount for the MySQL data directory
+  ansible.builtin.include_tasks: prepare-automount.yml
+  when: pxc_install_mounts.stdout | trim == pxc_do_automount_path
+
+- name: Format an empty PXC data disk
+  ansible.builtin.command:
+    argv:
+      - "mkfs.{{ pxc_data_filesystem }}"
+      - -F
+      - "{{ pxc_data_device }}"
+  when: (pxc_data_filesystem_probe.stdout | trim) == ''
+
+# On recovery this path is already mounted and owned by mysql.
+# Preserve ownership here; changing it to root prevents MySQL from writing.
+- name: Create MySQL data mount point
+  ansible.builtin.file:
+    path: "{{ pxc_mysql_datadir }}"
+    state: directory
+    mode: "0755"
+
+- name: Persist PXC data mount in fstab
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    regexp: "^[^#]\\S+\\s+{{ pxc_mysql_datadir | regex_escape }}\\s+"
+    line: "{{ pxc_data_device }} {{ pxc_mysql_datadir }} {{ pxc_data_filesystem }} defaults 0 2"
+    state: present
+
+- name: Reload systemd after changing the persistent MySQL mount
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Check MySQL data mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - --noheadings
+      - --mountpoint
+      - "{{ pxc_mysql_datadir }}"
+  register: pxc_mysql_mount_probe
+  changed_when: false
+  failed_when: false
+
+- name: Mount PXC data disk
+  ansible.builtin.command:
+    argv:
+      - mount
+      - "{{ pxc_mysql_datadir }}"
+  when: pxc_mysql_mount_probe.rc != 0
+
+- name: Verify the mounted data volume before MySQL installation
+  ansible.builtin.import_role:
+    name: pxc_preflight
+    tasks_from: inspect-mounted
+  vars:
+    pxc_inspection_path: "{{ pxc_mysql_datadir }}"
+
+- name: Remove ext4 lost+found before MySQL initialization
+  ansible.builtin.command:
+    argv:
+      - rmdir
+      - "{{ pxc_mysql_datadir }}/lost+found"
+  register: pxc_remove_lost_found
+  changed_when: pxc_remove_lost_found.rc == 0
+  failed_when: false
+
+- name: Install PXC with a temporary debconf credential
+  block:
+    - name: Preseed PXC root password
+      ansible.builtin.debconf:
+        name: percona-xtradb-cluster-server
+        question: "{{ item }}"
+        value: "{{ pxc_root_password }}"
+        vtype: password
+      loop:
+        - percona-xtradb-cluster-server/root-pass
+        - percona-xtradb-cluster-server/re-root-pass
+      no_log: true
+
+    - name: Install Percona XtraDB Cluster
+      ansible.builtin.apt:
+        name: percona-xtradb-cluster
+        state: present
+        lock_timeout: 300
+        policy_rc_d: 101
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+  always:
+    - name: Clear the temporary root password from debconf
+      ansible.builtin.debconf:
+        name: percona-xtradb-cluster-server
+        question: "{{ item }}"
+        value: ""
+        vtype: password
+      loop:
+        - percona-xtradb-cluster-server/root-pass
+        - percona-xtradb-cluster-server/re-root-pass
+      no_log: true
+
+- name: Ensure MySQL owns the mounted data directory
+  ansible.builtin.file:
+    path: "{{ pxc_mysql_datadir }}"
+    state: directory
+    owner: mysql
+    group: mysql
+    mode: "0755"
+
+- name: Calculate PXC server id from host name
+  ansible.builtin.set_fact:
+    pxc_server_id: "{{ inventory_hostname | regex_replace('^pxc-', '') | int }}"
+
+- name: Render PXC cluster configuration
+  ansible.builtin.template:
+    src: pxc.cnf.j2
+    dest: /etc/mysql/mysql.conf.d/mysqld.cnf
+    owner: root
+    group: root
+    mode: "0644"
+  no_log: true

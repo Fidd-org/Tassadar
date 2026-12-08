@@ -2,6 +2,7 @@
 - name: Require the complete PXC inventory and a normal execution
   ansible.builtin.assert:
     that:
+      - pxc_container_engine in ['docker', 'podman']
       - groups.get('pxc', []) | sort == ['pxc-1', 'pxc-2', 'pxc-3']
       - ansible_limit | default('') | length == 0
       - not ansible_check_mode

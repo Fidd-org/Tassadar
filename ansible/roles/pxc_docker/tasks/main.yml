@@ -1,0 +1,61 @@
+---
+- name: Detect Docker already provisioned by the VM image
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+    get_checksum: false
+    get_mime: false
+  register: pxc_docker_binary
+
+- name: Install Ubuntu Docker only when no Docker binary is present
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+    fail_on_autoremove: true
+  when: not pxc_docker_binary.stat.exists
+
+- name: Start the local Docker daemon without replacing existing Docker packages
+  ansible.builtin.systemd_service:
+    name: docker.service
+    enabled: true
+    state: started
+
+- name: Read the local daemon security configuration
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['info', '--format', '{' ~ '{json .}' ~ '}'] }}"
+  register: pxc_docker_info
+  changed_when: false
+  no_log: true
+
+- name: Require rootful Docker without user namespace remapping
+  ansible.builtin.assert:
+    that:
+      - (pxc_docker_info.stdout | from_json).OSType == 'linux'
+      - (pxc_docker_info.stdout | from_json).Architecture == 'x86_64'
+      - (pxc_docker_info.stdout | from_json).ServerVersion is version('24.0.0', '>=')
+      - "'name=rootless' not in (pxc_docker_info.stdout | from_json).SecurityOptions"
+      - "'name=userns' not in (pxc_docker_info.stdout | from_json).SecurityOptions"
+    fail_msg: PXC requires a local rootful Docker 24+ daemon with direct UID 1001 bind mounts.
+  no_log: true
+
+- name: Check whether the pinned Docker image is present
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['image', 'inspect', pxc_container_image] }}"
+  register: pxc_docker_image_present
+  changed_when: false
+  failed_when: pxc_docker_image_present.rc not in [0, 1]
+  no_log: true
+
+- name: Pull only the pinned Linux amd64 PXC image
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['pull', '--platform=linux/amd64', pxc_container_image] }}"
+  when: pxc_docker_image_present.rc == 1
+
+- name: Read Docker image metadata without publishing environment values
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['image', 'inspect', pxc_container_image] }}"
+  register: pxc_container_image_metadata
+  changed_when: false
+  no_log: true

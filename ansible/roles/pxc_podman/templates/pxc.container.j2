@@ -1,0 +1,50 @@
+# Managed by Tassadar. Bootstrap and normal restart are separate units.
+[Unit]
+Description=Tassadar PXC ({{ 'explicit fresh bootstrap' if pxc_podman_bootstrap else 'cluster join/restart' }})
+Wants=network-online.target
+After=network-online.target{{ " pxc-bootstrap.service" if not pxc_podman_bootstrap else "" }}
+RequiresMountsFor=/var/lib/mysql
+Conflicts={{ 'pxc.service' if pxc_podman_bootstrap else 'pxc-bootstrap.service' }}
+{% if pxc_podman_bootstrap %}
+ConditionPathExists=/run/tassadar-pxc/bootstrap-authorized
+ConditionPathExists=!/etc/tassadar/pxc/cluster-ready
+{% else %}
+ConditionPathExists=/etc/tassadar/pxc/cluster-ready
+{% endif %}
+
+[Container]
+Image={{ pxc_container_image }}
+ContainerName=tassadar-pxc
+Network=host
+User=1001
+Group=1001
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+PodmanArgs=--stop-timeout=120 --runtime={{ pxc_podman_runtime }} --image-volume=ignore --entrypoint=/usr/local/bin/tassadar-pxc-start
+Pull=never
+Volume=/var/lib/mysql:/var/lib/mysql:rw
+Volume=/run/mysqld:/run/mysqld:rw
+Volume=/run/tassadar-pxc:/run/tassadar-pxc:ro
+Volume=/etc/tassadar/pxc/my.cnf:/etc/tassadar-pxc.cnf:ro
+Volume=/usr/local/libexec/tassadar-pxc-start:/usr/local/bin/tassadar-pxc-start:ro
+Tmpfs=/tmp:rw,mode=1777
+Mount={{ pxc_podman_log_mount }}
+Exec={{ 'bootstrap' if pxc_podman_bootstrap else 'join' }}
+{% if pxc_podman_bootstrap %}
+Environment=PXC_BOOTSTRAP_AUTHORIZED=true
+Environment=PXC_INIT_SQL=/run/tassadar-pxc/init.sql
+{% endif %}
+
+[Service]
+# Stop gracefully before Quadlet appends force-remove cleanup (also for existing containers).
+ExecStop=/usr/bin/podman stop --ignore --time=120 --cidfile=%t/%N.cid
+ExecStartPre=/usr/local/libexec/tassadar-pxc-check-mount {{ pxc_data_device }}
+Restart={{ 'no' if pxc_podman_bootstrap else 'on-failure' }}
+TimeoutStartSec=900
+TimeoutStopSec=180
+{% if not pxc_podman_bootstrap %}
+
+[Install]
+WantedBy=multi-user.target
+{% endif %}

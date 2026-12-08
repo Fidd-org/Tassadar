@@ -1,0 +1,19 @@
+---
+- name: Supply an engine inspect command result
+  ansible.builtin.set_fact:
+    pxc_container_probe: >-
+      {{ {'skipped': true} if pxc_inspect_case.skipped | default(false)
+         else {'rc': pxc_inspect_case.rc,
+               'stdout': ([pxc_inspect_fixture | combine(pxc_inspect_case.change | default({}), recursive=true)] | to_json)} }}
+
+- name: Decode using the production task
+  ansible.builtin.import_tasks: ../roles/pxc_preflight/tasks/container-state.yml
+
+- name: Require the expected running-container decision
+  ansible.builtin.assert:
+    that:
+      - pxc_container_running == pxc_inspect_case.expected
+
+- name: Report the verified engine result case
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_inspect_case.name }}"

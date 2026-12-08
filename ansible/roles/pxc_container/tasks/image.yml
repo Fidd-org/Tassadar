@@ -1,0 +1,16 @@
+---
+- name: Require the expected image identity and unprivileged database user
+  ansible.builtin.assert:
+    that:
+      - (pxc_container_image_metadata.stdout | from_json) | length == 1
+      - (pxc_container_image_metadata.stdout | from_json | first).Architecture == 'amd64'
+      - (pxc_container_image_metadata.stdout | from_json | first).Os == 'linux'
+      - >-
+        ((pxc_container_image_metadata.stdout | from_json | first).Digest | default('') == pxc_container_image.split('@')[1])
+        if pxc_container_engine == 'podman' else
+        ((pxc_container_image | regex_replace('^docker\.io/', '')) in
+         ((pxc_container_image_metadata.stdout | from_json | first).RepoDigests | default([])
+          | map('regex_replace', '^docker\.io/', '') | list))
+      - (pxc_container_image_metadata.stdout | from_json | first).Config.User == pxc_container_uid | string
+    fail_msg: The local PXC image differs from the reviewed image contract.
+  no_log: true

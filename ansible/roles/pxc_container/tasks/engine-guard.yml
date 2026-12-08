@@ -1,0 +1,10 @@
+---
+- name: Require the selected engine to match every existing PXC definition
+  ansible.builtin.assert:
+    that:
+      - pxc_container_engine in ['docker', 'podman']
+      - not pxc_engine_marker_present or pxc_engine_recorded in ['docker', 'podman']
+      - not pxc_engine_marker_present or pxc_engine_recorded == pxc_container_engine
+      - not pxc_engine_podman_present or pxc_container_engine == 'podman'
+      - not pxc_engine_docker_present or pxc_container_engine == 'docker'
+    fail_msg: Existing PXC uses another engine or conflicting metadata. In-place Docker/Podman conversion is not supported; no services or data were changed.

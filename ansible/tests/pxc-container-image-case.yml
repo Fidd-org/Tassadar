@@ -1,0 +1,30 @@
+---
+- name: Set the image metadata fixture
+  ansible.builtin.set_fact:
+    pxc_container_engine: "{{ pxc_image_case.engine }}"
+    pxc_container_image_metadata:
+      stdout: "{{ [pxc_image_fixture | combine(pxc_image_case.change | default({}), recursive=true)] | to_json }}"
+    pxc_image_case_rejected: false
+
+- name: Run actual metadata validation
+  block:
+    - name: Execute the production image guard
+      ansible.builtin.import_tasks: ../roles/pxc_container/tasks/image.yml
+  rescue:
+    - name: Require only the expected image rejection
+      ansible.builtin.assert:
+        that:
+          - not pxc_image_case.accepted
+          - ansible_failed_task.name == 'Require the expected image identity and unprivileged database user'
+    - name: Record the expected rejection
+      ansible.builtin.set_fact:
+        pxc_image_case_rejected: true
+
+- name: Require the expected image validation result
+  ansible.builtin.assert:
+    that:
+      - pxc_image_case_rejected == (not pxc_image_case.accepted)
+
+- name: Report the verified image metadata case
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_image_case.name }}"

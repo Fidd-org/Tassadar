@@ -1,0 +1,55 @@
+---
+- name: Detect an OCI runtime already supplied by Docker or the VM image
+  ansible.builtin.stat:
+    path: /usr/bin/runc
+    get_checksum: false
+    get_mime: false
+  register: pxc_existing_runc
+
+- name: Install rootful Podman without replacing an existing Docker runtime
+  ansible.builtin.apt:
+    name: podman
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+    fail_on_autoremove: true
+
+- name: Install the Ubuntu runc package only when the runtime binary is absent
+  ansible.builtin.apt:
+    name: runc
+    state: present
+    lock_timeout: 300
+    fail_on_autoremove: true
+  when: not pxc_existing_runc.stat.exists
+
+- name: Check the installed Podman version
+  ansible.builtin.command:
+    argv: [podman, --version]
+  register: pxc_podman_version
+  changed_when: false
+
+- name: Require Podman with Quadlet support
+  ansible.builtin.assert:
+    that:
+      - (pxc_podman_version.stdout | regex_search('[0-9]+\.[0-9]+\.[0-9]+')) is version('4.9.0', '>=')
+    fail_msg: Ubuntu 24.04 Podman 4.9 or newer is required.
+
+- name: Check whether the pinned image is already present
+  ansible.builtin.command:
+    argv: [podman, image, exists, "{{ pxc_container_image }}"]
+  register: pxc_container_image_exists
+  changed_when: false
+  failed_when: pxc_container_image_exists.rc not in [0, 1]
+
+- name: Pull only the pinned Linux amd64 PXC image
+  ansible.builtin.command:
+    argv: [podman, pull, --os, linux, --arch, amd64, "{{ pxc_container_image }}"]
+  when: pxc_container_image_exists.rc == 1
+
+- name: Read image metadata without publishing environment values
+  ansible.builtin.command:
+    argv: [podman, image, inspect, "{{ pxc_container_image }}"]
+  register: pxc_container_image_metadata
+  changed_when: false
+  no_log: true

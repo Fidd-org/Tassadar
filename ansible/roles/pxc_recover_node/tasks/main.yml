@@ -1,16 +1,19 @@
- # todo уничтожение всех данных и первичная установка заново
- # перенести это всё в облако
 ---
+- name: Require successful recovery preflight before changing a node
+  ansible.builtin.assert:
+    that:
+      - hostvars[pxc_recovery_node].pxc_recovery_validated | default(false) | bool
+    fail_msg: Run recovery preflight before restarting a node.
+
 - name: Stop bootstrap service on recovery node
   ansible.builtin.systemd:
-    name: mysql@bootstrap.service
+    name: "{{ pxc_bootstrap_service }}"
     state: stopped
-    enabled: false
   delegate_to: "{{ pxc_recovery_node }}"
 
 - name: Stop regular MySQL service on recovery node
   ansible.builtin.systemd:
-    name: mysql
+    name: "{{ pxc_service }}"
     state: stopped
   delegate_to: "{{ pxc_recovery_node }}"
 
@@ -40,17 +43,25 @@
   delegate_to: "{{ pxc_recovery_node }}"
   no_log: true
 
+- name: Permit ordinary rejoining after both healthy survivors were validated
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: /etc/tassadar/pxc/cluster-ready
+    owner: root
+    group: root
+    mode: '0644'
+  delegate_to: "{{ pxc_recovery_node }}"
+
 - name: Start regular MySQL service on recovery node
   ansible.builtin.systemd:
-    name: mysql
+    name: "{{ pxc_service }}"
     state: started
-    enabled: true
     no_block: true
   delegate_to: "{{ pxc_recovery_node }}"
 
 - name: Wait for recovery node to join and synchronize
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SHOW STATUS WHERE Variable_name IN
     ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment',

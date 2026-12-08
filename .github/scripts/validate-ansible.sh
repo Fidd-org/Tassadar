@@ -43,7 +43,7 @@ for relative in files:
         # Do not echo YAML contents, which might contain accidentally committed credentials.
         print(f"Invalid Ansible YAML: {json.dumps(str(relative))} ({type(error).__name__})", file=sys.stderr)
         failed = True
-    if "playbooks" in relative.parts or relative == Path("ansible/tests/pxc-release.yml"):
+    if "playbooks" in relative.parts or relative in {Path("ansible/tests/pxc-release.yml"), Path("ansible/tests/pxc-container.yml")}:
         playbooks.append(relative)
 loader.cleanup_all_tmp_files()
 if failed:

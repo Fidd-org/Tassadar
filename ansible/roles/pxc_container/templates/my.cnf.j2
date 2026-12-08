@@ -1,0 +1,25 @@
+[mysqld]
+user=mysql
+datadir=/var/lib/mysql
+socket=/var/run/mysqld/mysqld.sock
+pid-file=/var/run/mysqld/mysqld.pid
+bind-address=127.0.0.1,{{ ansible_host }}
+mysqlx=0
+server_id={{ inventory_hostname | regex_replace('^pxc-', '') | int }}
+wsrep_provider={{ pxc_provider }}
+wsrep_cluster_name={{ pxc_cluster_name }}
+wsrep_cluster_address={{ pxc_cluster_address }}
+wsrep_node_name={{ inventory_hostname }}
+wsrep_node_address={{ ansible_host }}
+wsrep_sst_method={{ pxc_sst_method }}
+pxc_strict_mode=ENFORCING
+binlog_format=ROW
+default_storage_engine=InnoDB
+innodb_autoinc_lock_mode=2
+innodb_buffer_pool_size=128M
+
+[client]
+socket=/var/run/mysqld/mysqld.sock
+
+[sst]
+progress=/var/lib/mysql/sst_in_progress

@@ -60,6 +60,14 @@ jobs:
       - name: Parse all Ansible YAML and check playbook syntax
         run: bash .github/scripts/validate-ansible.sh
 
+      - name: Test PXC deployment guards without cloud or Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_inventory="$RUNNER_TEMP/tassadar-pxc-fixture.ini"
+          printf '[pxc]\npxc-1 ansible_connection=local\npxc-2 ansible_connection=local\npxc-3 ansible_connection=local\n' > "$fixture_inventory"
+          ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook -i "$fixture_inventory" ansible/tests/pxc-container.yml
+
   shellcheck:
     name: ShellCheck analysis
     runs-on: ubuntu-24.04

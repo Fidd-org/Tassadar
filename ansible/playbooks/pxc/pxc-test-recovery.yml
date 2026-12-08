@@ -1,4 +1,20 @@
 ---
+- name: Validate the existing PXC engine before any recovery operation
+  hosts: pxc
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Load the selected PXC engine
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+  tasks:
+    - name: Refuse implicit engine conversion before stopping services
+      ansible.builtin.import_role:
+        name: pxc_container
+        tasks_from: engine-state
+
 # Run only on a dedicated test cluster: this deliberately stops one member.
 - name: Test single-node PXC recovery with writes during the outage
   hosts: pxc
@@ -54,7 +70,7 @@
 
     - name: Create the isolated recovery test table
       ansible.builtin.command: >-
-        mysql --user={{ pxc_root_user }}
+        {{ pxc_mysql_client }} --user={{ pxc_root_user }}
         --execute="CREATE TABLE IF NOT EXISTS percona.recovery_probe (
         run_id CHAR(32) NOT NULL,
         phase VARCHAR(16) NOT NULL,
@@ -69,7 +85,7 @@
 
     - name: Write a baseline record from the node that will be stopped
       ansible.builtin.command: >-
-        mysql --user={{ pxc_root_user }}
+        {{ pxc_mysql_client }} --user={{ pxc_root_user }}
         --execute="INSERT INTO percona.recovery_probe (run_id, phase, writer)
         VALUES ('{{ pxc_recovery_test_id }}', 'before', '{{ pxc_recovery_node }}');"
       environment:
@@ -80,7 +96,7 @@
 
     - name: Wait for the baseline record on both survivors
       ansible.builtin.command: >-
-        mysql --user={{ pxc_root_user }} --batch --skip-column-names
+        {{ pxc_mysql_client }} --user={{ pxc_root_user }} --batch --skip-column-names
         --execute="SELECT CONCAT(phase, ':', writer) FROM percona.recovery_probe
         WHERE run_id = '{{ pxc_recovery_test_id }}' ORDER BY phase, writer;"
       environment:
@@ -100,19 +116,19 @@
       block:
         - name: Stop the selected node bootstrap service
           ansible.builtin.systemd:
-            name: mysql@bootstrap.service
+            name: "{{ pxc_bootstrap_service }}"
             state: stopped
           delegate_to: "{{ pxc_recovery_node }}"
 
         - name: Stop the selected node regular MySQL service
           ansible.builtin.systemd:
-            name: mysql
+            name: "{{ pxc_service }}"
             state: stopped
           delegate_to: "{{ pxc_recovery_node }}"
 
         - name: Wait for both survivors to form a healthy two-node cluster
           ansible.builtin.command: >-
-            mysql --user={{ pxc_root_user }} --batch --skip-column-names
+            {{ pxc_mysql_client }} --user={{ pxc_root_user }} --batch --skip-column-names
             --execute="SHOW STATUS WHERE Variable_name IN
             ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment',
             'wsrep_connected', 'wsrep_ready');"
@@ -134,7 +150,7 @@
 
         - name: Write one record from each survivor while the recovery node is stopped
           ansible.builtin.command: >-
-            mysql --user={{ pxc_root_user }}
+            {{ pxc_mysql_client }} --user={{ pxc_root_user }}
             --execute="INSERT INTO percona.recovery_probe (run_id, phase, writer)
             VALUES ('{{ pxc_recovery_test_id }}', 'during', '{{ item }}');"
           environment:
@@ -145,7 +161,7 @@
 
         - name: Verify all outage writes on both survivors
           ansible.builtin.command: >-
-            mysql --user={{ pxc_root_user }} --batch --skip-column-names
+            {{ pxc_mysql_client }} --user={{ pxc_root_user }} --batch --skip-column-names
             --execute="SELECT CONCAT(phase, ':', writer) FROM percona.recovery_probe
             WHERE run_id = '{{ pxc_recovery_test_id }}' ORDER BY phase, writer;"
           environment:
@@ -175,7 +191,7 @@
       block:
         - name: Read baseline and outage records on every node after recovery
           ansible.builtin.command: >-
-            mysql --user={{ pxc_root_user }} --batch --skip-column-names
+            {{ pxc_mysql_client }} --user={{ pxc_root_user }} --batch --skip-column-names
             --execute="SELECT CONCAT(phase, ':', writer) FROM percona.recovery_probe
             WHERE run_id = '{{ pxc_recovery_test_id }}' ORDER BY phase, writer;"
           environment:
@@ -191,7 +207,7 @@
       always:
         - name: Remove only this run's recovery test records
           ansible.builtin.command: >-
-            mysql --user={{ pxc_root_user }}
+            {{ pxc_mysql_client }} --user={{ pxc_root_user }}
             --execute="DELETE FROM percona.recovery_probe
             WHERE run_id = '{{ pxc_recovery_test_id }}';"
           environment:

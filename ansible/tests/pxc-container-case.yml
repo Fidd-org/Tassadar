@@ -1,0 +1,54 @@
+---
+- name: Prepare successful or failed probe fixtures for this case
+  ansible.builtin.set_fact:
+    pxc_fixture: >-
+      {{ (pxc_fixture_fresh if pxc_case.seed == 'fresh' else pxc_fixture_healthy)
+         | combine(pxc_case.change | default({}), recursive=true)
+         | combine(pxc_case.third | default({}) if inventory_hostname == 'pxc-3' else {}, recursive=true) }}
+    pxc_case_rejected: false
+
+- name: Supply fixture results to the production classifier
+  ansible.builtin.set_fact:
+    pxc_client: {stat: {exists: "{{ pxc_fixture.client }}"}}
+    pxc_server: {stat: {exists: "{{ pxc_fixture.server }}"}}
+    pxc_cluster_ready: {stat: {exists: "{{ pxc_fixture.ready }}"}}
+    pxc_engine_marker_present: "{{ pxc_fixture.marker | default(false) }}"
+    pxc_container_present: "{{ pxc_fixture.container | default(false) }}"
+    pxc_container_running: "{{ pxc_fixture.running }}"
+    pxc_volume_mounted: "{{ pxc_fixture.mounted }}"
+    pxc_process: {rc: "{{ pxc_fixture.process }}"}
+    pxc_data_empty: "{{ pxc_fixture.empty }}"
+    pxc_wsrep_probe: {rc: "{{ pxc_fixture.probe }}"}
+    pxc_probe_status: "{{ pxc_fixture.status }}"
+
+- name: Execute actual deployment classification
+  block:
+    - name: Run production classification and its all-node guard
+      ansible.builtin.import_tasks: ../roles/pxc_preflight/tasks/classify.yml
+  rescue:
+    - name: Reject unrelated failures as test failures
+      ansible.builtin.assert:
+        that:
+          - not pxc_case.accepted
+          - ansible_failed_task.name == 'Require three new nodes or three healthy members of the same cluster'
+          - "'PXC is neither a new empty deployment' in ansible_failed_result.msg"
+      run_once: true
+    - name: Clear run-once failure flags after verifying the expected rejection
+      ansible.builtin.meta: clear_host_errors
+
+    - name: Record the expected safety rejection
+      ansible.builtin.set_fact:
+        pxc_case_rejected: true
+      run_once: true
+
+- name: Require the expected classification outcome
+  ansible.builtin.assert:
+    that:
+      - pxc_case_rejected == (not pxc_case.accepted)
+      - pxc_case_rejected or pxc_deployment_mode == pxc_case.mode
+  run_once: true
+
+- name: Report the verified fixture case
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_case.name }}"
+  run_once: true

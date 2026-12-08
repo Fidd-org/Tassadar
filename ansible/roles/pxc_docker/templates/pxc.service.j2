@@ -1,0 +1,45 @@
+# Managed by Tassadar. Only systemd owns restart policy.
+[Unit]
+Description=Tassadar PXC (Docker {{ 'explicit fresh bootstrap' if pxc_docker_bootstrap else 'cluster join/restart' }})
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service{{ " pxc-bootstrap.service" if not pxc_docker_bootstrap else "" }}
+RequiresMountsFor=/var/lib/mysql
+Conflicts={{ 'pxc.service' if pxc_docker_bootstrap else 'pxc-bootstrap.service' }}
+{% if pxc_docker_bootstrap %}
+ConditionPathExists=/run/tassadar-pxc/bootstrap-authorized
+ConditionPathExists=!/etc/tassadar/pxc/cluster-ready
+{% else %}
+ConditionPathExists=/etc/tassadar/pxc/cluster-ready
+{% endif %}
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/libexec/tassadar-pxc-check-mount {{ pxc_data_device }}
+ExecStartPre=/usr/local/libexec/tassadar-pxc-docker-lifecycle prepare
+ExecStart=/usr/bin/docker --host=unix:///var/run/docker.sock run --name=tassadar-pxc \
+  --label=io.tassadar.pxc.engine=docker --pull=never --restart=no --runtime=runc \
+  --network=host --user=1001:1001 --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --stop-timeout=120 --log-driver=journald \
+  --mount=type=bind,src=/var/lib/mysql,dst=/var/lib/mysql \
+  --mount=type=bind,src=/run/mysqld,dst=/run/mysqld \
+  --mount=type=bind,src=/run/tassadar-pxc,dst=/run/tassadar-pxc,readonly \
+  --mount=type=bind,src=/etc/tassadar/pxc/my.cnf,dst=/etc/tassadar-pxc.cnf,readonly \
+  --mount=type=bind,src=/usr/local/libexec/tassadar-pxc-start,dst=/usr/local/bin/tassadar-pxc-start,readonly \
+  --tmpfs=/tmp:rw,mode=1777 {{ pxc_container_log_args | join(' ') }} \
+{% if pxc_docker_bootstrap %}
+  --env=PXC_BOOTSTRAP_AUTHORIZED=true --env=PXC_INIT_SQL=/run/tassadar-pxc/init.sql \
+{% endif %}
+  --entrypoint=/usr/local/bin/tassadar-pxc-start {{ pxc_container_image }} {{ 'bootstrap' if pxc_docker_bootstrap else 'join' }}
+ExecStop=/usr/local/libexec/tassadar-pxc-docker-lifecycle stop
+ExecStopPost=/usr/local/libexec/tassadar-pxc-docker-lifecycle remove
+Restart={{ 'no' if pxc_docker_bootstrap else 'on-failure' }}
+RestartSec=5
+TimeoutStartSec=900
+TimeoutStopSec=180
+{% if not pxc_docker_bootstrap %}
+
+[Install]
+WantedBy=multi-user.target
+WantedBy=docker.service
+{% endif %}

@@ -1,0 +1,32 @@
+---
+- name: Set engine metadata fixtures
+  ansible.builtin.set_fact:
+    pxc_container_engine: "{{ pxc_engine_case.engine }}"
+    pxc_engine_marker_present: "{{ pxc_engine_case.marker | default(false) }}"
+    pxc_engine_recorded: "{{ pxc_engine_case.recorded | default('') }}"
+    pxc_engine_podman_present: "{{ pxc_engine_case.podman | default(false) }}"
+    pxc_engine_docker_present: "{{ pxc_engine_case.docker | default(false) }}"
+    pxc_engine_case_rejected: false
+
+- name: Run the production engine switch guard
+  block:
+    - name: Execute the production engine guard
+      ansible.builtin.import_tasks: ../roles/pxc_container/tasks/engine-guard.yml
+  rescue:
+    - name: Require only the expected engine mismatch
+      ansible.builtin.assert:
+        that:
+          - not pxc_engine_case.accepted
+          - ansible_failed_task.name == 'Require the selected engine to match every existing PXC definition'
+    - name: Record the expected rejection
+      ansible.builtin.set_fact:
+        pxc_engine_case_rejected: true
+
+- name: Require the expected engine guard result
+  ansible.builtin.assert:
+    that:
+      - pxc_engine_case_rejected == (not pxc_engine_case.accepted)
+
+- name: Report the verified engine guard case
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_engine_case.name }}"

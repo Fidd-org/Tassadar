@@ -54,6 +54,7 @@ jobs:
     env:
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
+      PXC_CONTAINER_ENGINE: ${{ vars.PXC_CONTAINER_ENGINE || 'podman' }}
 
     steps:
       - name: Reserve time for recovery before starting deployment
@@ -81,6 +82,10 @@ jobs:
           case "$OPERATION" in
             deploy|verify|monitor|recover|test-recovery) ;;
             *) echo '::error::Choose deploy, verify, monitor, recover, or test-recovery'; exit 1 ;;
+          esac
+          case "$PXC_CONTAINER_ENGINE" in
+            podman|docker) ;;
+            *) echo '::error::Set PXC_CONTAINER_ENGINE to podman or docker'; exit 1 ;;
           esac
           if [[ "$OPERATION" == recover || "$OPERATION" == test-recovery ]]; then
             case "$RECOVERY_NODE" in
@@ -281,6 +286,7 @@ jobs:
             echo '### PXC operation'
             echo
             echo "Requested operation: $OPERATION"
+            echo "Container engine: $PXC_CONTAINER_ENGINE"
             echo "Fresh deployment recovery test requested: $TEST_RECOVERY"
             echo
             echo '| Step | Result |'

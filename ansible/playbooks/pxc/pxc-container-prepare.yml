@@ -1,0 +1,12 @@
+---
+- name: Prepare the selected rootful container runtime for PXC without starting a database
+  hosts: pxc
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Load shared PXC defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+  roles:
+    - pxc_container

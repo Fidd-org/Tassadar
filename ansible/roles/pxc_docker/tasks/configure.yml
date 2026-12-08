@@ -1,0 +1,38 @@
+---
+- name: Install guarded Docker lifecycle handling
+  ansible.builtin.copy:
+    src: pxc-docker-lifecycle.sh
+    dest: /usr/local/libexec/tassadar-pxc-docker-lifecycle
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Render separate normal and bootstrap Docker systemd units
+  ansible.builtin.template:
+    src: pxc.service.j2
+    dest: "/etc/systemd/system/{{ 'pxc-bootstrap' if item else 'pxc' }}.service"
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    pxc_docker_bootstrap: "{{ item }}"
+  loop: [false, true]
+
+- name: Reload service definitions and enable only normal startup without starting PXC
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: pxc.service
+    enabled: true
+
+- name: Inspect normal PXC enablement for Docker daemon startup
+  ansible.builtin.stat:
+    path: /etc/systemd/system/docker.service.wants/pxc.service
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: pxc_docker_startup_link
+
+- name: Refresh an already enabled normal unit for Docker daemon startup without restarting MySQL
+  ansible.builtin.command:
+    argv: [systemctl, reenable, pxc.service]
+  when: pxc_docker_startup_link.stat.lnk_source | default('') != '/etc/systemd/system/pxc.service'

@@ -1,0 +1,54 @@
+---
+- name: Verify the server binary without executing the vendor entrypoint or mounting database data
+  ansible.builtin.command:
+    argv: >-
+      {{ pxc_container_cli + ['run'] + pxc_container_probe_args
+         + ['--rm', '--network=none', '--read-only', '--cap-drop=ALL',
+            '--security-opt=no-new-privileges', '--user=1001:1001',
+            '--entrypoint=/usr/sbin/mysqld', pxc_container_image, '--version'] }}
+  register: pxc_container_server_version
+  changed_when: false
+
+- name: Require the selected PXC version before proceeding to database deployment
+  ansible.builtin.assert:
+    that:
+      - pxc_container_server_version.stdout is search(' Ver ' ~ (pxc_container_expected_version | regex_escape) ~ '[- ]')
+      - "'Percona XtraDB Cluster' in pxc_container_server_version.stdout"
+    fail_msg: The pinned image does not contain the expected PXC server.
+
+- name: Probe private tmpfs ownership without mounting database data
+  ansible.builtin.command:
+    argv: >-
+      {{ pxc_container_cli + ['run'] + pxc_container_probe_args
+         + ['--rm', '--network=none', '--read-only', '--cap-drop=ALL',
+            '--security-opt=no-new-privileges', '--user=1001:1001']
+         + pxc_container_log_args
+         + ['--entrypoint=/usr/bin/stat', pxc_container_image, '--format=%u:%g:%a', '/var/log/mysql'] }}
+  register: pxc_container_tmpfs_probe
+  changed_when: false
+
+- name: Require an owned private log directory before preparing data or services
+  ansible.builtin.assert:
+    that:
+      - pxc_container_tmpfs_probe.stdout | trim == '1001:1001:750'
+    fail_msg: The engine cannot create the required UID/GID 1001 private tmpfs log directory.
+
+- name: Verify confined processes can signal themselves before initializing database data
+  ansible.builtin.command:
+    argv: >-
+      {{ pxc_container_cli + ['run'] + pxc_container_probe_args
+         + ['--rm', '--network=none', '--read-only', '--cap-drop=ALL',
+            '--security-opt=no-new-privileges', '--user=1001:1001',
+            '--entrypoint=/bin/bash', pxc_container_image, '-c', pxc_container_signal_command] }}
+  vars:
+    pxc_container_signal_command: 'cat /proc/self/attr/current; printf "\n"; trap ''printf "signal-ok\n"; exit 0'' TERM; kill -TERM "$$"; exit 1'
+  register: pxc_container_signal_probe
+  changed_when: false
+
+- name: Require working signal delivery with AppArmor still enforcing
+  ansible.builtin.assert:
+    that:
+      - "'signal-ok' in pxc_container_signal_probe.stdout_lines"
+      - pxc_container_signal_probe.stdout is search(' \(enforce\)')
+      - "'unconfined' not in pxc_container_signal_probe.stdout"
+    fail_msg: Confined PXC cannot signal its own threads; fix the OCI runtime/AppArmor policy before initializing data.

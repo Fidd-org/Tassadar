@@ -15,6 +15,11 @@
       - ansible_play_hosts_all | sort == groups['pxc'] | sort
     fail_msg: PXC deployment requires all three Ubuntu 24.04 amd64/systemd nodes.
 
+- name: Validate the configured engine against existing PXC services
+  ansible.builtin.import_role:
+    name: pxc_container
+    tasks_from: engine-state
+
 - name: Wait until the dedicated data volume is visible
   ansible.builtin.wait_for:
     path: "{{ pxc_data_device }}"
@@ -74,19 +79,63 @@
   ansible.builtin.include_tasks: inspect-unmounted.yml
   when: not (pxc_volume_mounted | bool)
 
+- name: Reject native database installations before deployment classification
+  ansible.builtin.import_tasks: reject-native.yml
+
 - name: Check for the MySQL client
   ansible.builtin.stat:
-    path: /usr/bin/mysql
+    path: "{{ pxc_mysql_client }}"
     get_checksum: false
     get_mime: false
   register: pxc_client
 
-- name: Check for the MySQL server binary
+- name: Check for the managed container service
   ansible.builtin.stat:
-    path: /usr/sbin/mysqld
+    path: "{{ pxc_container_service_path }}"
     get_checksum: false
     get_mime: false
   register: pxc_server
+
+- name: Check the completed-cluster startup marker
+  ansible.builtin.stat:
+    path: /etc/tassadar/pxc/cluster-ready
+    get_checksum: false
+    get_mime: false
+  register: pxc_cluster_ready
+
+- name: Check whether the selected engine CLI is installed
+  ansible.builtin.stat:
+    path: "{{ '/usr/bin/docker' if pxc_container_engine == 'docker' else '/usr/bin/podman' }}"
+    get_checksum: false
+    get_mime: false
+  register: pxc_engine_binary
+
+- name: Verify the engine is reachable before interpreting missing containers
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['container', 'ls', '--all', '--filter', 'name=^/tassadar-pxc$', '--format', '{' ~ '{.Names}' ~ '}'] }}"
+  register: pxc_container_list
+  changed_when: false
+  when: pxc_engine_binary.stat.exists
+
+- name: Inspect the managed container state and image
+  ansible.builtin.command:
+    argv: "{{ pxc_container_cli + ['container', 'inspect', 'tassadar-pxc'] }}"
+  register: pxc_container_probe
+  changed_when: false
+  failed_when: false
+  when: pxc_engine_binary.stat.exists
+  no_log: true
+
+- name: Require listed containers to have readable metadata
+  ansible.builtin.assert:
+    that:
+      - pxc_container_list.stdout | trim in ['', 'tassadar-pxc']
+      - pxc_container_list.stdout | trim == '' or pxc_container_probe.rc == 0
+    fail_msg: The container engine returned inconsistent state; refusing to classify the node as fresh.
+  when: pxc_engine_binary.stat.exists
+
+- name: Decode the managed container state
+  ansible.builtin.import_tasks: container-state.yml
 
 - name: Check whether mysqld is running
   ansible.builtin.command:
@@ -98,7 +147,7 @@
 - name: Probe the existing database without treating authentication errors as an empty node
   ansible.builtin.command:
     argv:
-      - mysql
+      - "{{ pxc_mysql_client }}"
       - "--user={{ pxc_root_user }}"
       - --batch
       - --skip-column-names

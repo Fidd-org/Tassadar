@@ -1,0 +1,214 @@
+---
+# Local probe fixtures only: does not install software, access disks or start PXC.
+- name: Test PXC deployment classification using the production classifier
+  hosts: pxc
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_cluster_name: tassadar-pxc
+    pxc_mysql_datadir: /var/lib/mysql
+    pxc_summary_path: ''
+    pxc_fixture_fresh:
+      client: false
+      server: false
+      mounted: false
+      ready: false
+      running: false
+      process: 1
+      empty: true
+      probe: 1
+      status: {}
+    pxc_fixture_healthy:
+      client: true
+      server: true
+      mounted: true
+      ready: true
+      running: true
+      process: 0
+      empty: false
+      probe: 0
+      status:
+        datadir: /var/lib/mysql/
+        wsrep_cluster_name: tassadar-pxc
+        wsrep_cluster_size: '3'
+        wsrep_cluster_status: Primary
+        wsrep_local_state_comment: Synced
+        wsrep_connected: 'ON'
+        wsrep_ready: 'ON'
+        wsrep_cluster_state_uuid: 11111111-2222-3333-4444-555555555555
+  tasks:
+    - name: Require only the isolated fixture inventory
+      ansible.builtin.assert:
+        that:
+          - groups['pxc'] | sort == ['pxc-1', 'pxc-2', 'pxc-3']
+          - ansible_play_hosts_all | sort == groups['pxc'] | sort
+          - ansible_connection == 'local'
+      run_once: true
+
+    - name: Exercise accepted and rejected deployment states
+      ansible.builtin.include_tasks: pxc-container-case.yml
+      loop:
+        - {name: fresh, seed: fresh, accepted: true, mode: fresh}
+        - {name: healthy, seed: healthy, accepted: true, mode: healthy}
+        - {name: existing-data, seed: fresh, accepted: false, change: {empty: false}}
+        - {name: orphan-container, seed: fresh, accepted: false, change: {container: true}}
+        - {name: incomplete-engine-marker, seed: fresh, accepted: false, change: {marker: true}}
+        - {name: installed-client, seed: fresh, accepted: false, change: {client: true}}
+        - {name: stale-ready-marker, seed: fresh, accepted: false, change: {ready: true}}
+        - {name: unmanaged-process, seed: fresh, accepted: false, change: {process: 0}}
+        - {name: stopped-container, seed: healthy, accepted: false, change: {running: false, process: 1}}
+        - {name: wrong-image, seed: healthy, accepted: false, change: {running: false}}
+        - {name: missing-ready-marker, seed: healthy, accepted: false, change: {ready: false}}
+        - {name: wrong-password, seed: healthy, accepted: false, change: {probe: 1}}
+        - {name: wrong-mount, seed: healthy, accepted: false, change: {mounted: false}}
+        - {name: non-primary, seed: healthy, accepted: false, change: {status: {wsrep_cluster_status: Non-Primary}}}
+        - {name: unready, seed: healthy, accepted: false, change: {status: {wsrep_ready: 'OFF'}}}
+        - {name: wrong-cluster, seed: healthy, accepted: false, change: {status: {wsrep_cluster_name: other}}}
+        - {name: different-uuid, seed: healthy, accepted: false, third: {status: {wsrep_cluster_state_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}}}
+        - {name: mixed-fresh-healthy, seed: healthy, accepted: false, third: {client: false, server: false, process: 1, empty: true, ready: false}}
+      loop_control:
+        loop_var: pxc_case
+        label: "{{ pxc_case.name }}"
+
+- name: Test decoding of actual Podman inspection results
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_container_engine: podman
+    pxc_podman_runtime: runc
+    pxc_container_image: docker.io/percona/percona-xtradb-cluster@sha256:ca15bf7f3b53464a546b57a2a2a3e4cd67cedc6ad25c079e1461128465b649ff
+    pxc_inspect_fixture:
+      OCIRuntime: runc
+      State: {Running: true}
+      Config: {User: '1001:1001'}
+      ImageName: "{{ pxc_container_image }}"
+  tasks:
+    - name: Exercise real state-decoding task with Podman result fixtures
+      ansible.builtin.include_tasks: pxc-container-inspect-case.yml
+      loop:
+        - {name: running-image, rc: 0, expected: true}
+        - {name: wrong-runtime, rc: 0, expected: false, change: {OCIRuntime: crun}}
+        - {name: wrong-user, rc: 0, expected: false, change: {Config: {User: '0:0'}}}
+        - {name: stopped, rc: 0, expected: false, change: {State: {Running: false}}}
+        - {name: wrong-image, rc: 0, expected: false, change: {ImageName: 'other:latest'}}
+        - {name: missing-container, rc: 125, expected: false}
+        - {name: skipped-command, skipped: true, expected: false}
+      loop_control:
+        loop_var: pxc_inspect_case
+        label: "{{ pxc_inspect_case.name }}"
+
+- name: Test decoding of actual Docker inspection results
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_container_engine: docker
+    pxc_podman_runtime: runc
+    pxc_container_image: docker.io/percona/percona-xtradb-cluster@sha256:ca15bf7f3b53464a546b57a2a2a3e4cd67cedc6ad25c079e1461128465b649ff
+    pxc_inspect_fixture:
+      HostConfig: {Runtime: runc}
+      State: {Running: true}
+      Config:
+        User: '1001:1001'
+        Image: "{{ pxc_container_image | regex_replace('^docker[.]io/', '') }}"
+        Labels: {io.tassadar.pxc.engine: docker}
+  tasks:
+    - name: Exercise real state-decoding task with Docker result fixtures
+      ansible.builtin.include_tasks: pxc-container-inspect-case.yml
+      loop:
+        - {name: running-image, rc: 0, expected: true}
+        - {name: wrong-runtime, rc: 0, expected: false, change: {HostConfig: {Runtime: crun}}}
+        - {name: unmanaged-container, rc: 0, expected: false, change: {Config: {Labels: {io.tassadar.pxc.engine: other}}}}
+        - {name: wrong-user, rc: 0, expected: false, change: {Config: {User: '0:0'}}}
+        - {name: stopped, rc: 0, expected: false, change: {State: {Running: false}}}
+        - {name: wrong-image, rc: 0, expected: false, change: {Config: {Image: 'other:latest'}}}
+        - {name: missing-container, rc: 125, expected: false}
+        - {name: skipped-command, skipped: true, expected: false}
+      loop_control:
+        loop_var: pxc_inspect_case
+        label: "{{ pxc_inspect_case.name }}"
+
+- name: Test engine selection and pinned image identity before mutations
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_container_image: docker.io/percona/percona-xtradb-cluster@sha256:ca15bf7f3b53464a546b57a2a2a3e4cd67cedc6ad25c079e1461128465b649ff
+    pxc_container_uid: 1001
+    pxc_image_fixture:
+      Architecture: amd64
+      Os: linux
+      Config: {User: '1001'}
+      Digest: "{{ pxc_container_image.split('@')[1] }}"
+      RepoDigests: ["{{ pxc_container_image | regex_replace('^docker[.]io/', '') }}"]
+  tasks:
+    - name: Exercise engine conversion guards with production assertions
+      ansible.builtin.include_tasks: pxc-container-engine-case.yml
+      loop:
+        - {name: invalid-engine, engine: unknown, accepted: false}
+        - {name: fresh-podman, engine: podman, accepted: true}
+        - {name: fresh-docker, engine: docker, accepted: true}
+        - {name: legacy-podman, engine: podman, podman: true, accepted: true}
+        - {name: existing-docker, engine: docker, docker: true, marker: true, recorded: docker, accepted: true}
+        - {name: refuse-podman-to-docker, engine: docker, podman: true, accepted: false}
+        - {name: refuse-docker-to-podman, engine: podman, docker: true, accepted: false}
+        - {name: conflicting-services, engine: docker, docker: true, podman: true, accepted: false}
+        - {name: changed-engine-marker, engine: docker, marker: true, recorded: podman, accepted: false}
+        - {name: corrupt-engine-marker, engine: podman, marker: true, recorded: garbage, accepted: false}
+        - {name: empty-engine-marker, engine: podman, marker: true, accepted: false}
+      loop_control:
+        loop_var: pxc_engine_case
+        label: "{{ pxc_engine_case.name }}"
+
+    - name: Exercise both image-inspection formats with production assertions
+      ansible.builtin.include_tasks: pxc-container-image-case.yml
+      loop:
+        - {name: podman-pinned-image, engine: podman, accepted: true}
+        - {name: docker-full-repository-digest, engine: docker, accepted: true, change: {RepoDigests: ["{{ pxc_container_image }}"]}}
+        - {name: docker-normalized-digest, engine: docker, accepted: true}
+        - {name: podman-wrong-digest, engine: podman, accepted: false, change: {Digest: 'sha256:invalid'}}
+        - {name: docker-wrong-digest, engine: docker, accepted: false, change: {RepoDigests: ['other:latest']}}
+        - {name: docker-missing-digest, engine: docker, accepted: false, change: {RepoDigests: []}}
+        - {name: image-wrong-architecture, engine: docker, accepted: false, change: {Architecture: arm64}}
+        - {name: image-wrong-os, engine: podman, accepted: false, change: {Os: windows}}
+        - {name: image-root-user, engine: docker, accepted: false, change: {Config: {User: '0'}}}
+      loop_control:
+        loop_var: pxc_image_case
+        label: "{{ pxc_image_case.name }}"
+
+- name: Test supported runtime inputs using synthetic platform facts
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_contract_image_fixture: docker.io/percona/percona-xtradb-cluster@sha256:ca15bf7f3b53464a546b57a2a2a3e4cd67cedc6ad25c079e1461128465b649ff
+    pxc_platform_fixture:
+      distribution: Ubuntu
+      distribution_version: '24.04'
+      architecture: x86_64
+      user_id: root
+  tasks:
+    - name: Exercise platform and image-path contract before any installation
+      ansible.builtin.include_tasks: pxc-container-contract-case.yml
+      loop:
+        - {name: valid-podman-contract, accepted: true}
+        - {name: valid-docker-contract, engine: docker, accepted: true}
+        - {name: refuse-rootless, accepted: false, facts: {user_id: operator}}
+        - {name: refuse-wrong-os, accepted: false, facts: {distribution: Debian}}
+        - {name: refuse-wrong-release, accepted: false, facts: {distribution_version: '22.04'}}
+        - {name: refuse-arm, accepted: false, facts: {architecture: aarch64}}
+        - {name: refuse-floating-tag, accepted: false, image: 'docker.io/percona/percona-xtradb-cluster:8.0'}
+        - {name: refuse-root-container, accepted: false, uid: 0}
+        - {name: refuse-crun, accepted: false, runtime: crun}
+        - {name: refuse-major-upgrade, accepted: false, version: '8.4.0'}
+        - {name: refuse-other-datadir, accepted: false, datadir: /srv/mysql}
+        - {name: refuse-other-device, accepted: false, device: /dev/vda}
+        - {name: refuse-other-service, accepted: false, service: mysql.service}
+        - {name: refuse-other-provider, accepted: false, provider: /usr/lib/galera4/libgalera_smm.so}
+        - {name: refuse-unknown-engine, accepted: false, engine: unknown}
+        - {name: refuse-remote-docker, accepted: false, engine: docker, cli: ['/usr/bin/docker', '--host=tcp://example.invalid:2375']}
+        - {name: refuse-other-log-mount, accepted: false, log_mount: 'type=bind,src=/var/log/mysql,destination=/var/log/mysql'}
+      loop_control:
+        loop_var: pxc_contract_case
+        label: "{{ pxc_contract_case.name }}"

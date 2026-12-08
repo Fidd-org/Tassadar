@@ -1,0 +1,131 @@
+---
+- name: Inspect reserved container user and group identities
+  ansible.builtin.command:
+    argv: [getent, "{{ item.database }}", "{{ item.key }}"]
+  loop:
+    - {database: passwd, key: '1001'}
+    - {database: passwd, key: mysql}
+    - {database: group, key: '1001'}
+    - {database: group, key: mysql}
+  register: pxc_container_identities
+  changed_when: false
+  failed_when: pxc_container_identities.rc not in [0, 2]
+
+- name: Refuse UID or GID conflicts instead of changing existing accounts
+  ansible.builtin.assert:
+    that:
+      - >-
+        item.rc == 2 or item.stdout is match(
+        '^mysql:[^:]*:1001:1001:' if item.item.database == 'passwd'
+        else '^mysql:[^:]*:1001:')
+    fail_msg: The container UID/GID 1001 is already used by another identity; no account or data conversion attempted.
+  loop: "{{ pxc_container_identities.results }}"
+  loop_control:
+    label: "{{ item.item.database }}:{{ item.item.key }}"
+
+- name: Inspect ownership of the mounted data directory
+  ansible.builtin.stat:
+    path: "{{ pxc_mysql_datadir }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: pxc_container_data_owner
+
+- name: Refuse to reassign nonempty data to the container user
+  ansible.builtin.assert:
+    that:
+      - pxc_container_data_owner.stat.isdir | default(false)
+      - not (pxc_container_data_owner.stat.islnk | default(false))
+      - >-
+        pxc_data_empty | bool or
+        (pxc_container_data_owner.stat.uid == 1001 and pxc_container_data_owner.stat.gid == 1001)
+    fail_msg: Existing data must already belong to UID/GID 1001. Native data is never recursively chowned.
+
+- name: Create the matching host group for volume and socket permissions
+  ansible.builtin.group:
+    name: mysql
+    gid: 1001
+    system: true
+
+- name: Create a locked host identity matching the image user
+  ansible.builtin.user:
+    name: mysql
+    uid: 1001
+    group: mysql
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+    password_lock: true
+
+- name: Assign only a validated empty volume root to the container
+  ansible.builtin.file:
+    path: "{{ pxc_mysql_datadir }}"
+    owner: '1001'
+    group: '1001'
+    mode: '0750'
+  when: pxc_data_empty | bool
+
+- name: Create root-owned container configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: [/etc/tassadar/pxc, /usr/local/libexec]
+
+- name: Install the explicit startup and mount guard
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - {src: pxc-start.sh, dest: /usr/local/libexec/tassadar-pxc-start}
+    - {src: pxc-check-mount.sh, dest: /usr/local/libexec/tassadar-pxc-check-mount}
+
+- name: Prepare volatile socket and credential directories on every boot
+  ansible.builtin.copy:
+    content: |
+      d /run/mysqld 0755 1001 1001 -
+      d /run/tassadar-pxc 0700 1001 1001 -
+    dest: /etc/tmpfiles.d/tassadar-pxc.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Create runtime directories without starting the database
+  ansible.builtin.command:
+    argv: [systemd-tmpfiles, --create, /etc/tmpfiles.d/tassadar-pxc.conf]
+  changed_when: false
+
+- name: Render the private-address database configuration
+  ansible.builtin.template:
+    src: my.cnf.j2
+    dest: /etc/tassadar/pxc/my.cnf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the engine-specific SQL transport without embedding credentials
+  ansible.builtin.template:
+    src: pxc-mysql.sh.j2
+    dest: /usr/local/bin/tassadar-pxc-mysql
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Persist the validated engine selection before writing service definitions
+  ansible.builtin.copy:
+    content: "{{ pxc_container_engine }}\n"
+    dest: /etc/tassadar/pxc/container-engine
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure the selected service manager without starting MySQL
+  ansible.builtin.include_role:
+    name: "{{ 'pxc_docker' if pxc_container_engine == 'docker' else 'pxc_podman' }}"
+    tasks_from: configure

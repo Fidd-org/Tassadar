@@ -1,7 +1,8 @@
 # pxc_recover_node
 
 Recovers one unavailable PXC member by joining it to the healthy two-node
-Primary component.
+Primary component. The target runs `pxc.service` in the selected rootful Docker or Podman engine; position
+recovery precedes the join, and no bootstrap unit is started.
 
 The role refuses recovery unless both survivor nodes report a two-node
 `Primary`, `Synced`, and ready cluster. It also refuses to overwrite a recovery

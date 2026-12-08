@@ -1,0 +1,21 @@
+---
+- name: Decode successful container metadata without exposing environment values
+  ansible.builtin.set_fact:
+    pxc_container_metadata: "{{ pxc_container_probe.stdout | from_json | first if pxc_container_probe.rc | default(1) == 0 else {} }}"
+    pxc_container_present: "{{ pxc_container_probe.rc | default(1) == 0 }}"
+  no_log: true
+
+- name: Record whether the managed container is running with the selected image
+  ansible.builtin.set_fact:
+    pxc_container_running: >-
+      {{ pxc_container_present and
+         pxc_container_metadata.get('State', {}).get('Running', false) and
+         pxc_container_metadata.get('Config', {}).get('User', '') == '1001:1001' and
+         ((pxc_container_metadata.get('OCIRuntime', '') == pxc_podman_runtime and
+           pxc_container_metadata.get('ImageName', '') == pxc_container_image)
+          if pxc_container_engine == 'podman' else
+          (pxc_container_metadata.get('HostConfig', {}).get('Runtime', '') == 'runc' and
+           (pxc_container_metadata.get('Config', {}).get('Image', '') | regex_replace('^docker\.io/', '')) ==
+           (pxc_container_image | regex_replace('^docker\.io/', '')) and
+           pxc_container_metadata.get('Config', {}).get('Labels', {}).get('io.tassadar.pxc.engine', '') == 'docker')) }}
+  no_log: true

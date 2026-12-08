@@ -1,0 +1,30 @@
+---
+- name: Load the shared PXC image contract
+  ansible.builtin.import_role:
+    name: pxc_config
+    public: true
+
+- name: Validate the engine and storage contract before making changes
+  ansible.builtin.import_tasks: contract.yml
+
+- name: Reject an in-place engine switch before installing packages
+  ansible.builtin.import_tasks: engine-state.yml
+
+- name: Reject an existing native database installation
+  ansible.builtin.import_role:
+    name: pxc_preflight
+    tasks_from: reject-native
+
+- name: Wait for first-boot configuration before preparing the engine
+  ansible.builtin.command: cloud-init status --wait
+  changed_when: false
+
+- name: Prepare the selected rootful engine and pinned image
+  ansible.builtin.include_role:
+    name: "{{ 'pxc_docker' if pxc_container_engine == 'docker' else 'pxc_podman' }}"
+
+- name: Validate the local image metadata
+  ansible.builtin.import_tasks: image.yml
+
+- name: Probe the runtime without mounting database data
+  ansible.builtin.import_tasks: probes.yml

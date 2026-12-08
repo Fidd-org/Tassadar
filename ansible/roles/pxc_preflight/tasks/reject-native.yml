@@ -1,0 +1,16 @@
+---
+- name: Inspect native MySQL binaries without changing the host
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop: [/usr/bin/mysql, /usr/sbin/mysqld]
+  register: pxc_native_binaries
+
+- name: Refuse automatic conversion of a native MySQL installation
+  ansible.builtin.assert:
+    that:
+      - pxc_native_binaries.results | map(attribute='stat.islnk', default=false) | select('equalto', true) | list | length == 0
+      - pxc_native_binaries.results | map(attribute='stat.exists') | select('equalto', true) | list | length == 0
+    fail_msg: Native MySQL is present. In-place data conversion is not supported; use a separate migration procedure.

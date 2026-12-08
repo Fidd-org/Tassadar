@@ -1,4 +1,20 @@
 ---
+# The environment setting is shared by every PXC workflow operation; -e can override it locally.
+pxc_container_engine: "{{ lookup('ansible.builtin.env', 'PXC_CONTAINER_ENGINE') | default('podman', true) }}"
+pxc_container_cli: "{{ ['/usr/bin/docker', '--host=unix:///var/run/docker.sock'] if pxc_container_engine == 'docker' else ['/usr/bin/podman'] }}"
+pxc_container_service_path: "{{ '/etc/systemd/system/pxc.service' if pxc_container_engine == 'docker' else '/etc/containers/systemd/pxc.container' }}"
+pxc_container_probe_args: "{{ ['--runtime=runc'] + (['--image-volume=ignore'] if pxc_container_engine == 'podman' else []) }}"
+pxc_container_log_args: "{{ ['--mount=' ~ pxc_podman_log_mount] if pxc_container_engine == 'podman' else ['--tmpfs=/var/log/mysql:rw,mode=0750,uid=1001,gid=1001'] }}"
+# PXC 8.0 is retained; moving runtimes does not upgrade the database to 8.4.
+# Linux/amd64 manifest reviewed from Percona Docker Hub on 2026-12-04.
+pxc_container_image: docker.io/percona/percona-xtradb-cluster@sha256:ca15bf7f3b53464a546b57a2a2a3e4cd67cedc6ad25c079e1461128465b649ff
+pxc_container_expected_version: 8.0.46
+pxc_container_uid: 1001
+# runc avoids Ubuntu crun/AppArmor stacked-label signal denials with no-new-privileges.
+pxc_podman_runtime: runc
+# U applies only to this new container-private tmpfs, never the data volume.
+pxc_podman_log_mount: type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true
+# Retained for native installer regression tests during migration.
 pxc_repo: pxc80
 # Bootstrap DEB: SHA256 from the signed noble prel APT index, reviewed together with the version.
 pxc_release_version: "1.0-34.generic"
@@ -7,7 +23,10 @@ pxc_release_checksum: "sha256:c140cc0ede3e5a1b484ef41522ceeba47af01b372be3b2e268
 pxc_release_cache_dir: /var/cache/tassadar/percona
 pxc_release_package_path: "{{ pxc_release_cache_dir }}/percona-release_{{ pxc_release_version }}_all.deb"
 pxc_cluster_name: tassadar-pxc
-pxc_provider: /usr/lib/galera4/libgalera_smm.so
+pxc_provider: /usr/lib64/galera4/libgalera_smm.so
+pxc_mysql_client: /usr/local/bin/tassadar-pxc-mysql
+pxc_service: pxc.service
+pxc_bootstrap_service: pxc-bootstrap.service
 pxc_sst_method: xtrabackup-v2
 pxc_root_user: root
 pxc_mysql_datadir: /var/lib/mysql

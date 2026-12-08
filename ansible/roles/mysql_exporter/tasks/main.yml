@@ -15,7 +15,7 @@
 - name: Read PXC status locally with the cluster administrator
   ansible.builtin.command:
     argv:
-      - mysql
+      - "{{ pxc_mysql_client }}"
       - "--user={{ pxc_root_user }}"
       - --protocol=socket
       - "--socket={{ mysql_exporter_socket }}"
@@ -57,7 +57,7 @@
 - name: Check whether the exporter account already exists
   ansible.builtin.command:
     argv:
-      - mysql
+      - "{{ pxc_mysql_client }}"
       - "--user={{ pxc_root_user }}"
       - --protocol=socket
       - "--socket={{ mysql_exporter_socket }}"
@@ -75,7 +75,7 @@
 - name: Create the local exporter account once through Galera
   ansible.builtin.command:
     argv:
-      - mysql
+      - "{{ pxc_mysql_client }}"
       - "--user={{ pxc_root_user }}"
       - --protocol=socket
       - "--socket={{ mysql_exporter_socket }}"
@@ -92,7 +92,7 @@
 - name: Verify the exporter credential on every node before changing services
   ansible.builtin.command:
     argv:
-      - mysql
+      - "{{ pxc_mysql_client }}"
       - --user=tassadar_exporter
       - --protocol=socket
       - "--socket={{ mysql_exporter_socket }}"

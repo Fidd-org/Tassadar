@@ -20,49 +20,74 @@
   run_once: true
   tags: [cluster]
 
-- name: Start bootstrap mysql service
-  ansible.builtin.systemd:
-    name: mysql@bootstrap.service
-    state: started
-    enabled: false
-  delegate_to: pxc-1
+- name: Bootstrap one empty node with a volatile credential
   run_once: true
-  tags:
-    - cluster
+  delegate_to: pxc-1
+  tags: [cluster]
+  block:
+    - name: Write the protected one-use root initialization statement
+      ansible.builtin.copy:
+        content: "ALTER USER 'root'@'localhost' IDENTIFIED BY '{{ pxc_root_password }}';\n"
+        dest: /run/tassadar-pxc/init.sql
+        owner: '1001'
+        group: '1001'
+        mode: '0400'
+      no_log: true
+      diff: false
 
-- name: Wait for MySQL on bootstrap node
-  ansible.builtin.wait_for:
-    host: 127.0.0.1
-    port: 3306
-    timeout: 180
-  delegate_to: pxc-1
-  run_once: true
-  tags:
-    - cluster
+    - name: Authorize only this explicit fresh bootstrap invocation
+      ansible.builtin.copy:
+        content: "fresh deployment\n"
+        dest: /run/tassadar-pxc/bootstrap-authorized
+        owner: root
+        group: root
+        mode: '0600'
 
-- name: Read bootstrap wsrep status
-  ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
-    --batch --skip-column-names
-    --execute="SHOW STATUS WHERE Variable_name IN
-    ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment', 'wsrep_connected', 'wsrep_ready');"
-  environment:
-    MYSQL_PWD: "{{ pxc_root_password }}"
-  register: pxc_bootstrap_wsrep_status
-  changed_when: false
-  until:
-    - "'wsrep_cluster_size\t1' in pxc_bootstrap_wsrep_status.stdout_lines"
-    - "'wsrep_cluster_status\tPrimary' in pxc_bootstrap_wsrep_status.stdout_lines"
-    - "'wsrep_local_state_comment\tSynced' in pxc_bootstrap_wsrep_status.stdout_lines"
-    - "'wsrep_connected\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
-    - "'wsrep_ready\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
-  retries: 36
-  delay: 5
-  delegate_to: pxc-1
-  run_once: true
-  no_log: true
-  tags:
-    - cluster
+    - name: Start the bootstrap container without enabling it at boot
+      ansible.builtin.systemd_service:
+        name: "{{ pxc_bootstrap_service }}"
+        state: started
+
+    - name: Wait for the initialized bootstrap node
+      ansible.builtin.command:
+        argv:
+          - "{{ pxc_mysql_client }}"
+          - "--user={{ pxc_root_user }}"
+          - --batch
+          - --skip-column-names
+          - >-
+            --execute=SHOW STATUS WHERE Variable_name IN
+            ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_connected','wsrep_ready');
+      environment:
+        MYSQL_PWD: "{{ pxc_root_password }}"
+      register: pxc_bootstrap_wsrep_status
+      changed_when: false
+      until:
+        - pxc_bootstrap_wsrep_status.rc == 0
+        - "'wsrep_cluster_size\t1' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_cluster_status\tPrimary' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_local_state_comment\tSynced' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_connected\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_ready\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
+      retries: 180
+      delay: 5
+      no_log: true
+  rescue:
+    - name: Stop an incomplete bootstrap before removing its credential
+      ansible.builtin.systemd_service:
+        name: "{{ pxc_bootstrap_service }}"
+        state: stopped
+
+    - name: Require diagnosis after interrupted initialization
+      ansible.builtin.fail:
+        msg: Initial bootstrap failed. Inspect the node; existing data will not be initialized again.
+  always:
+    - name: Remove the volatile root credential and bootstrap authorization
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/run/tassadar-pxc/init.sql, /run/tassadar-pxc/bootstrap-authorized]
+      no_log: true
 
 - name: Read PXC TLS file content
   ansible.builtin.slurp:
@@ -84,10 +109,77 @@
   tags:
     - cluster
 
-- name: Enable regular MySQL startup after the initial cluster is formed
-  ansible.builtin.systemd:
-    name: mysql
-    enabled: true
+- name: Recheck both survivors before stopping the bootstrap instance
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - "--user={{ pxc_root_user }}"
+      - --batch
+      - --skip-column-names
+      - >-
+        --execute=SHOW STATUS WHERE Variable_name IN
+        ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_connected','wsrep_ready');
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_handover_survivor
+  changed_when: false
+  until:
+    - pxc_handover_survivor.rc == 0
+    - "'wsrep_cluster_size\t3' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_cluster_status\tPrimary' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_local_state_comment\tSynced' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_connected\tON' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_ready\tON' in pxc_handover_survivor.stdout_lines"
+  retries: 36
+  delay: 5
+  loop: "{{ groups['pxc'] | reject('equalto', 'pxc-1') | sort }}"
+  delegate_to: "{{ item }}"
+  run_once: true
+  no_log: true
+  tags: [cluster]
+
+- name: Authorize ordinary join/restart on the initial node after both replicas are synced
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: /etc/tassadar/pxc/cluster-ready
+    owner: root
+    group: root
+    mode: '0644'
   delegate_to: pxc-1
   run_once: true
+  tags: [cluster]
+
+- name: Switch the initial node from bootstrap to its ordinary restart unit
+  ansible.builtin.systemd_service:
+    name: "{{ pxc_service }}"
+    state: started
+  delegate_to: pxc-1
+  run_once: true
+  tags: [cluster]
+
+- name: Wait for the initial node to rejoin after the unit handover
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - "--user={{ pxc_root_user }}"
+      - --batch
+      - --skip-column-names
+      - >-
+        --execute=SHOW STATUS WHERE Variable_name IN
+        ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_ready');
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_handover_status
+  changed_when: false
+  until:
+    - pxc_handover_status.rc == 0
+    - "'wsrep_cluster_size\t3' in pxc_handover_status.stdout_lines"
+    - "'wsrep_cluster_status\tPrimary' in pxc_handover_status.stdout_lines"
+    - "'wsrep_local_state_comment\tSynced' in pxc_handover_status.stdout_lines"
+    - "'wsrep_ready\tON' in pxc_handover_status.stdout_lines"
+  retries: 180
+  delay: 5
+  delegate_to: pxc-1
+  run_once: true
+  no_log: true
   tags: [cluster]

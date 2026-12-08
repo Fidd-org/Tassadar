@@ -160,25 +160,55 @@ Partial or full-cluster recovery is a separate operation.
 
 ## Role `pxc`
 
-The preparation role performs the same installation and configuration steps on
-all three nodes:
+The preparation role uses rootful Podman or Docker on Ubuntu 24.04 amd64. Set
+`pxc_container_engine: podman` (default) or `docker` in inventory/group variables,
+or use `-e pxc_container_engine=docker` for local commands. For GitHub Actions,
+set the repository variable `PXC_CONTAINER_ENGINE` once for all PXC operations.
+Use the same selection for deploy, verify, monitoring and recovery.
 
-- validates Ubuntu, the inventory host names, and the generated root password;
-- waits until `cloud-init` has finished;
-- installs the packages required by the official Percona apt repository;
-- verifies a versioned `percona-release` DEB against its pinned SHA256 in a root-owned cache, then enables the `pxc80` repository;
-- waits for the dedicated data device at `/dev/disk/by-id/scsi-0DO_Volume_<node>-data`;
-- formats the device as `ext4` only when it does not already contain a
-  filesystem;
-- persists the stable by-id mount in `/etc/fstab`;
-- preserves existing mount-point ownership during recovery;
-- preseeds the MySQL root password for non-interactive package installation;
-- installs the `percona-xtradb-cluster` package directly onto the mounted data
-  disk without automatically starting MySQL;
-- ensures the mounted MySQL data directory belongs to `mysql` after installation;
-- calculates `server_id` from the inventory name (`pxc-1` becomes `1`);
-- renders `/etc/mysql/mysql.conf.d/mysqld.cnf` from
-  `roles/pxc/templates/pxc.cnf.j2`.
+`pxc_container` shares image checks, startup scripts, configuration and SQL
+transport. `pxc_podman` installs Podman/runc and renders Quadlet definitions;
+`pxc_docker` uses an existing `/usr/bin/docker` installation (including a Docker
+VM image), or installs Ubuntu's `docker.io` if absent, and renders ordinary
+systemd units. Existing Docker packages and daemon settings are not replaced.
+Docker 24+ must use the local rootful daemon without UID remapping. Neither
+backend adds users to the Docker group or exposes a Docker TCP API.
+
+Preparation pulls the same pinned PXC 8.0.46-38.1 image, checks metadata and
+runtime probes, prepares the dedicated ext4 volume, and leaves MySQL stopped.
+`playbooks/pxc/pxc-container-prepare.yml` performs only the runtime/image checks,
+without mounting data or creating PXC services. The image digest and version
+are in `pxc_config/defaults/main.yml`.
+
+The selected engine is recorded in `/etc/tassadar/pxc/container-engine`.
+Conflicting engine definitions, an invalid marker, or an attempted engine switch
+stop deployment/recovery before changing services. Existing Podman Quadlets are
+recognized even without this marker. This option is for new deployments and
+same-engine VM recovery; it does not migrate an installed database between engines.
+Podman's `pxc_podman_runtime: runc` selects the OCI runtime, not Docker vs Podman.
+The database runs as UID/GID 1001 with a read-only container root filesystem,
+no capabilities and `no-new-privileges`. Host networking retains the existing
+Galera firewall rules; MySQL binds loopback and the node's private address.
+
+Data remains at `/var/lib/mysql` on the DigitalOcean volume. Only an inspected
+empty volume root can be assigned UID/GID 1001; existing data is never recursively
+chowned. Native MySQL binaries or conflicting UID/GID accounts stop preparation.
+There is no automatic conversion of native data. A host-side pre-start guard
+requires the expected block device, whole writable mount and UID/GID 1001.
+
+Configuration is `/etc/tassadar/pxc/my.cnf`. `pxc.service` joins/restarts;
+`pxc-bootstrap.service` is reserved for explicit fresh-cluster initialization.
+Normal startup uses a durable authorization marker and recovers the Galera
+position. Bootstrap requires a separate volatile marker and an empty datadir;
+it is never enabled at boot and never automatically restarted.
+
+The vendor entrypoint is bypassed because it enables shell tracing and builds
+password arguments. The one-use initialization SQL file lives under `/run`,
+mode 0400 for UID 1001, and is removed after bootstrap (also on failure).
+Neither container definition contains a password. The host SQL wrapper
+`/usr/local/bin/tassadar-pxc-mysql` forwards `MYSQL_PWD` by environment name
+and runs the image's client with stdin support. MySQL Exporter continues to
+use the shared `/run/mysqld/mysqld.sock` on the host.
 
 DigitalOcean may initially mount an empty volume at `/mnt/pxc_N_data`.
 Preflight inspects that known location without changing it. Only after all
@@ -187,28 +217,23 @@ that volume's provider mount unit, then mount it at `/var/lib/mysql` through
 fstab. Unknown mounts, existing data or competing fstab entries stop deployment.
 The provider unit is retained disabled; the volume is not reformatted.
 
-The disk is mounted before the Percona package is installed, so MySQL creates
-its data directory on the dedicated disk from the beginning. There is no
-datadir migration or copy step. A disk with an unexpected filesystem causes
-the role to fail instead of formatting it.
-
-The rendered configuration contains the Galera provider, cluster name and
-address, node name and private address, strict mode, SST method, and the MySQL
-settings required by PXC. `wsrep_cluster_address` is built automatically from
-the private `ansible_host` values of every host in the `pxc` group.
+No database data is copied to or stored in the container image. Configuration
+uses the cluster name and `gcomm://` addresses generated from the private
+`ansible_host` values of all three PXC hosts.
 
 ## Role `pxc_cluster`
 
 The cluster role orchestrates the nodes in a strict order:
 
-1. Starts `mysql@bootstrap.service` only on `pxc-1`.
+1. Starts `pxc-bootstrap.service` only on `pxc-1`.
 2. Waits until `pxc-1` reports a one-node `Primary` cluster in the `Synced`
    state with `wsrep_connected=ON` and `wsrep_ready=ON`.
 3. Reads the default PXC TLS files from `pxc-1` and copies them to each joining
    node.
-4. Starts regular `mysql` on `pxc-2` and verifies a healthy two-node cluster.
-5. Starts regular `mysql` on `pxc-3` and verifies a healthy three-node
+4. Starts regular `pxc.service` on `pxc-2` and verifies a healthy two-node cluster.
+5. Starts regular `pxc.service` on `pxc-3` and verifies a healthy three-node
    cluster.
+6. Switches `pxc-1` to its normal join/restart service while both survivors are healthy.
 The final play uses the shared `pxc_verify` role to check health, a common
 cluster UUID, and write/read replication across all three nodes.
 
@@ -223,7 +248,8 @@ explicitly by each PXC playbook. Inventory/group_vars/host_vars and extra-vars
 can override them; play-level vars_files no longer overwrite node settings.
 Cluster variables include:
 
-- `pxc_repo` selects the Percona repository (`pxc80` by default);
+- `pxc_container_engine` selects `podman` or `docker` before initial deployment;
+- `pxc_container_image` and `pxc_container_expected_version` select the reviewed container image;
 - `pxc_cluster_name` sets the wsrep cluster name;
 - `pxc_provider` points to the Galera provider library;
 - `pxc_sst_method` selects the state snapshot transfer method;
@@ -241,8 +267,8 @@ least 20 characters and never generates a fallback password file. It is not
 passed in argv or stored in inventory/state. No password reset is performed.
 
 PXC passwords must not contain single quotes or backslashes, which the
-Percona package initializer cannot safely handle. Validation fails before
-cloud changes in CI and before invoking the installer during recovery.
+one-use SQL initializer does not escape. Validation fails before
+cloud changes in CI and before initialization or recovery.
 
 Local runs accept `PXC_ROOT_PASSWORD` or `pxc_root_password_override` from
 protected Ansible variables. Without either, the existing local password file
@@ -411,7 +437,10 @@ Running `playbooks/pxc/pxc.yml` directly does not trigger the outage test.
 The standalone test and its acknowledgement flags remain available for later
 checks on a dedicated test cluster.
 
-There is no local simulated regression suite. Negative cases such as missing
+Automatic validation runs `tests/pxc-container.yml`: positive/negative cases
+exercise the production classifier, both inspection formats, engine-switch
+guards and pinned-image checks with synthetic results. It does not
+exercise block devices, SSH or the container engine. Negative cases such as missing
 replica rows, Non-Primary status, and unreachable Galera ports are enforced by
 the Ansible tasks but are not covered by separate automated regression tests.
 
@@ -428,7 +457,7 @@ It then requires all three nodes to read the baseline and outage records.
 The role checks that both survivors are ready, synced members of the same
 two-node Primary component before it changes the target.
 
-## Local package-security regression
+## Retained native package-security regression
 
 From `ansible/`, with the pinned Ansible version installed:
 
@@ -436,7 +465,8 @@ From `ansible/`, with the pinned Ansible version installed:
 sudo "$(command -v ansible-playbook)" -i localhost, tests/pxc-release.yml
 ```
 
-This uses local root privileges to test ownership checks on isolated temporary
+The retired native installer and these tests are retained during migration;
+the normal deploy path does not invoke them. This uses local root privileges to test ownership checks on isolated temporary
 text files. It installs no packages, connects to no cloud hosts, and removes its
 fixtures afterwards. Cases cover a valid download, unchanged repeat, corrupt
 cache repair, an installation path outside the cache, checksum mismatch,

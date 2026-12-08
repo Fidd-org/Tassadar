@@ -12,11 +12,20 @@
   tags:
     - cluster
 
+- name: Authorize only normal joining on this validated fresh replica
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: /etc/tassadar/pxc/cluster-ready
+    owner: root
+    group: root
+    mode: '0644'
+  delegate_to: "{{ pxc_joiner }}"
+  tags: [cluster]
+
 - name: Start mysql service to join cluster
   ansible.builtin.systemd:
-    name: mysql
+    name: "{{ pxc_service }}"
     state: started
-    enabled: true
   delegate_to: "{{ pxc_joiner }}"
   tags:
     - cluster
@@ -25,14 +34,14 @@
   ansible.builtin.wait_for:
     host: 127.0.0.1
     port: 3306
-    timeout: 300
+    timeout: 900
   delegate_to: "{{ pxc_joiner }}"
   tags:
     - cluster
 
 - name: Read joiner wsrep status
   ansible.builtin.command: >
-    mysql --user={{ pxc_root_user }}
+    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
     --execute="SHOW STATUS WHERE Variable_name IN
     ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment', 'wsrep_ready');"
@@ -45,7 +54,7 @@
     - "'wsrep_cluster_status\tPrimary' in pxc_joiner_wsrep_status.stdout_lines"
     - "'wsrep_local_state_comment\tSynced' in pxc_joiner_wsrep_status.stdout_lines"
     - "'wsrep_ready\tON' in pxc_joiner_wsrep_status.stdout_lines"
-  retries: 60
+  retries: 180
   delay: 5
   delegate_to: "{{ pxc_joiner }}"
   no_log: true

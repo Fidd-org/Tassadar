@@ -1,4 +1,20 @@
 ---
+- name: Validate the existing PXC engine before any recovery operation
+  hosts: pxc
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Load the selected PXC engine
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+  tasks:
+    - name: Refuse implicit engine conversion before stopping services
+      ansible.builtin.import_role:
+        name: pxc_container
+        tasks_from: engine-state
+
 - name: Validate monitoring inventory and credentials before recovery changes
   ansible.builtin.import_playbook: ../monitoring/check-mysql-exporter-inputs.yml
 

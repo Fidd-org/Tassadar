@@ -1,0 +1,27 @@
+---
+- name: Require rootful containers on the supported PXC platform
+  ansible.builtin.assert:
+    that:
+      - pxc_container_engine in ['docker', 'podman']
+      - pxc_container_cli == (['/usr/bin/docker', '--host=unix:///var/run/docker.sock'] if pxc_container_engine == 'docker' else ['/usr/bin/podman'])
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.architecture == 'x86_64'
+      - inventory_hostname in groups.get('pxc', [])
+      - ansible_facts.user_id == 'root'
+      - pxc_container_image is match('^docker\.io/percona/percona-xtradb-cluster@sha256:[a-f0-9]{64}$')
+      - pxc_container_expected_version is match('^8\.0\.[0-9]+$')
+      - pxc_container_uid == 1001
+      - pxc_podman_runtime == 'runc'
+      - pxc_container_probe_args == (['--runtime=runc', '--image-volume=ignore'] if pxc_container_engine == 'podman' else ['--runtime=runc'])
+      - pxc_container_log_args == (['--mount=' ~ pxc_podman_log_mount] if pxc_container_engine == 'podman' else ['--tmpfs=/var/log/mysql:rw,mode=0750,uid=1001,gid=1001'])
+      - pxc_podman_log_mount == 'type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true'
+      - pxc_mysql_datadir == '/var/lib/mysql'
+      - pxc_data_filesystem == 'ext4'
+      - pxc_data_device == '/dev/disk/by-id/scsi-0DO_Volume_' ~ inventory_hostname ~ '-data'
+      - pxc_provider == '/usr/lib64/galera4/libgalera_smm.so'
+      - pxc_sst_method == 'xtrabackup-v2'
+      - pxc_mysql_client == '/usr/local/bin/tassadar-pxc-mysql'
+      - pxc_service == 'pxc.service'
+      - pxc_bootstrap_service == 'pxc-bootstrap.service'
+    fail_msg: PXC container preparation requires root, Ubuntu 24.04 amd64, a digest-pinned Percona image and the supported storage/runtime paths.

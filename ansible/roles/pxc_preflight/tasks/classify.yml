@@ -4,12 +4,17 @@
     pxc_node_fresh: >-
       {{ not pxc_client.stat.exists
          and not pxc_server.stat.exists
+         and not (pxc_engine_marker_present | default(false))
+         and not (pxc_container_present | default(false))
+         and not (pxc_cluster_ready.stat.exists | default(false))
          and pxc_process.rc == 1
          and pxc_data_empty | bool }}
     pxc_node_healthy: >-
       {{ pxc_volume_mounted | bool
          and pxc_client.stat.exists
          and pxc_server.stat.exists
+         and pxc_cluster_ready.stat.exists
+         and pxc_container_running | bool
          and pxc_process.rc == 0
          and (pxc_wsrep_probe.rc | default(1)) == 0
          and pxc_probe_status.get('wsrep_cluster_size', '') == '3'

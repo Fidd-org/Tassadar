@@ -70,11 +70,19 @@ Failure events are log messages, not a count of all keys offered by a client.
 Bastion SSH uses `LogLevel VERBOSE` to include available key-failure events. Fail2ban reads the systemd journal and uses nftables; valid
 public-key logins are not failures. Internal nodes do not get Fail2ban.
 
-PXC uses native VM packages. Its deploy operation initializes three new nodes or verifies an
+PXC supports rootful Podman (default, systemd/Quadlet) or Docker (systemd);
+mysqld runs as UID 1001. Set the repository variable `PXC_CONTAINER_ENGINE` to
+`podman` or `docker` before the first deployment; keep it unchanged for that cluster.
+The PXC 8.0.46-38.1 image is pinned by digest, and data stays on dedicated volumes. Its deploy operation initializes three new nodes or verifies an
 already healthy cluster without bootstrapping it again. A partial cluster or
 existing inactive data stops deployment for diagnosis/recovery. A fresh deploy
 can also test single-node recovery when test_recovery is enabled. MySQL Exporter, manual recovery and the FlowerCA
 application remain separate steps.
+Existing native MySQL installations are rejected; automatic in-place conversion
+is not supported. Switching engines on an installed node is rejected.
+Both Docker and Podman/Quadlet passed fresh three-node deployment, recovery,
+crash restart, VM reboot and healthy repeat-deploy checks on Ubuntu 24.04 VMs.
+Podman runtime preparation alongside Docker was checked separately.
 
 ## Configuration
 
@@ -102,8 +110,8 @@ The private SSH key must match `INFRA_SSH_PUBLIC_KEY` and have no passphrase.
 Enter values without surrounding quotes. Passwords must have no line breaks
 or leading/trailing whitespace. Keep them stable between runs; changing a
 Secret does not reset an existing Grafana/MySQL password. PXC passwords must
-also contain no single quotes (`'`) or backslashes (`\`): the Percona package
-installer does not safely escape these characters during initialization.
+also contain no single quotes (`'`) or backslashes (`\`): initialization uses a
+protected one-use SQL file under `/run`, removed after bootstrap.
 
 ### Variables
 
@@ -124,7 +132,8 @@ No manual IP addresses or `ANSIBLE_KNOWN_HOSTS` Secret are required.
 reusable workflow before infrastructure `apply`. Apply uses the same commit
 and starts only after all seven validation jobs succeed. Plan, check and destroy
 remain available without this gate. It checks OpenTofu
-format/configuration, parses Ansible source YAML and syntax-checks playbooks.
+format/configuration, parses Ansible source YAML, syntax-checks playbooks and
+runs 70 PXC deployment, inspection, engine and image/input regressions using local probe fixtures.
 ShellCheck analyzes shell scripts; Actionlint checks workflows and inline shell;
 Zizmor checks workflow security offline. Gitleaks scans committed history for
 secrets; Trivy checks public Terraform configuration. Each has a separate job.
