@@ -1,0 +1,54 @@
+# Managed by Tassadar offline rootless PXC.
+[Unit]
+Description=PXC rootless {{ 'explicit fresh bootstrap' if pxc_offline_bootstrap else 'join/restart' }}
+Conflicts={{ 'pxc.service' if pxc_offline_bootstrap else 'pxc-bootstrap.service' }}
+{% if not pxc_offline_bootstrap %}
+After=pxc-bootstrap.service
+ConditionPathExists={{ pxc_offline_home }}/cluster-ready
+{% else %}
+ConditionPathExists=%t/tassadar-pxc/credentials/bootstrap-authorized
+ConditionPathExists=!{{ pxc_offline_home }}/cluster-ready
+{% endif %}
+
+[Container]
+GlobalArgs=--remote=false
+Image={{ pxc_offline_image_id }}
+Pull=never
+ContainerName=tassadar-pxc
+Network=host
+UserNS=keep-id:uid=1001,gid=1001
+User=1001
+Group=1001
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+PodmanArgs=--stop-timeout=120 --runtime={{ pxc_podman_runtime }} --image-volume=ignore --entrypoint=/usr/local/bin/tassadar-pxc-start
+Volume={{ pxc_data_path }}:/var/lib/mysql:rw
+Volume=%t/tassadar-pxc/socket:/run/mysqld:rw
+Volume=%t/tassadar-pxc/credentials:/run/tassadar-pxc:ro
+Volume={{ pxc_offline_home }}/my.cnf:/etc/tassadar-pxc.cnf:ro
+Volume={{ pxc_offline_home }}/start:/usr/local/bin/tassadar-pxc-start:ro
+Tmpfs=/tmp:rw,mode=1777
+Mount=type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true
+Exec={{ 'bootstrap' if pxc_offline_bootstrap else 'join' }}
+{% if pxc_offline_bootstrap %}
+Environment=PXC_BOOTSTRAP_AUTHORIZED=true
+Environment=PXC_INIT_SQL=/run/tassadar-pxc/init.sql
+{% endif %}
+
+[Service]
+RuntimeDirectory=tassadar-pxc
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStartPre={{ pxc_offline_home }}/storage-check check {{ pxc_offline_home }}/storage.json
+ExecStartPre=/usr/bin/mkdir -p %t/tassadar-pxc/socket %t/tassadar-pxc/credentials
+ExecStop=/usr/bin/podman --remote=false stop --ignore --time=120 --cidfile=%t/%N.cid
+Restart={{ 'no' if pxc_offline_bootstrap else 'on-failure' }}
+RestartSec=10
+TimeoutStartSec=900
+TimeoutStopSec=180
+{% if not pxc_offline_bootstrap %}
+
+[Install]
+WantedBy=default.target
+{% endif %}

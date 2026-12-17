@@ -1,0 +1,78 @@
+---
+- name: Check the replacement or existing offline nodes
+  ansible.builtin.import_playbook: check.yml
+
+- name: Validate recovery authorization and the two-node Primary component
+  hosts: pxc
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  environment: "{{ pxc_offline_environment }}"
+  pre_tasks:
+    - name: Load shared defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+    - name: Load rootless defaults and validate the runtime credential
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: credentials
+        public: true
+  tasks:
+    - name: Validate recovery authorization and the two-node Primary component
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: recovery-validate
+
+- name: Prepare only the authorized rootless recovery target
+  hosts: "{{ pxc_recovery_node | default('unset-target') }}"
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  environment: "{{ pxc_offline_environment }}"
+  pre_tasks:
+    - name: Load shared defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+    - name: Load rootless defaults and validate the runtime credential
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: credentials
+        public: true
+  tasks:
+    - name: Require completed recovery preflight
+      ansible.builtin.assert:
+        that:
+          - pxc_recovery_validated | default(false) | bool
+    - name: Prepare the target without bootstrapping
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: install
+      when: pxc_recovery_needs_install
+
+- name: Rejoin only the selected node and verify all replicated writes
+  hosts: pxc
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  environment: "{{ pxc_offline_environment }}"
+  pre_tasks:
+    - name: Load shared defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+    - name: Load rootless defaults and validate the runtime credential
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: credentials
+        public: true
+  tasks:
+    - name: Rejoin only the selected node and verify all replicated writes
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: recover
+      run_once: true
+
+- name: Persist the current peer addresses after successful recovery
+  ansible.builtin.import_playbook: persist-peers.yml

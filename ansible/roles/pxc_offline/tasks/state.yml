@@ -1,0 +1,76 @@
+---
+- name: Inspect managed rootless definitions without reading credentials
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - "{{ pxc_offline_home }}/mysql"
+    - "{{ pxc_offline_units }}/pxc.container"
+    - "{{ pxc_offline_home }}/cluster-ready"
+    - "{{ pxc_offline_home }}/identity.json"
+  register: pxc_offline_definitions
+
+- name: Require existing definitions to be owned regular files
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg | default(false) and item.stat.uid == ansible_facts.user_uid | int)
+    fail_msg: Unexpected or foreign rootless definitions; no files or services changed.
+  loop: "{{ pxc_offline_definitions.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Probe managed container existence without confusing errors with an empty node
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, container, exists, tassadar-pxc]
+  register: pxc_offline_exists
+  changed_when: false
+  failed_when: pxc_offline_exists.rc not in [0, 1]
+
+- name: Read existing container metadata without logging environment values
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, container, inspect, tassadar-pxc]
+  register: pxc_offline_inspect
+  changed_when: false
+  no_log: true
+  when: pxc_offline_exists.rc == 0
+
+- name: Decode the managed container state
+  ansible.builtin.set_fact:
+    pxc_offline_container: "{{ pxc_offline_inspect.stdout | from_json | first if pxc_offline_exists.rc == 0 else {} }}"
+    pxc_offline_status: {}
+  no_log: true
+
+- name: Probe the existing MySQL identity and health
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - --user=root
+      - --batch
+      - --skip-column-names
+      - "--execute={{ pxc_offline_health_query }}"
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_offline_sql
+  changed_when: false
+  failed_when: false
+  when: pxc_offline_definitions.results[0].stat.exists and pxc_offline_container.get('State', {}).get('Running', false)
+  no_log: true
+
+- name: Decode only successful health responses
+  ansible.builtin.set_fact:
+    pxc_offline_status: "{{ dict(pxc_offline_sql.stdout_lines | map('split', '\t')) }}"
+  when: pxc_offline_sql.rc | default(1) == 0
+  no_log: true
+
+- name: Inspect the user normal and bootstrap unit states without starting them
+  ansible.builtin.command:
+    argv: [systemctl, --user, is-active, "{{ item }}"]
+  loop: [pxc.service, pxc-bootstrap.service]
+  register: pxc_offline_unit_states
+  changed_when: false
+  failed_when: pxc_offline_unit_states.rc not in [0, 3, 4]
+
+- name: Classify offline deployment before any installation
+  ansible.builtin.import_tasks: classify.yml

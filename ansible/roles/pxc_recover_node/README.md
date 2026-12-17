@@ -29,9 +29,9 @@ conditions on every node, writes one test row from each node, and requires every
 node to read all three rows. This is the same verification used after initial
 bootstrap. No health or replication assertions were dropped during extraction.
 
-The shared check creates `percona.example` if needed and deletes that table's
-existing rows before writing its test records. Reserve this table for checks;
-do not run concurrent verification or recovery tests against the same cluster.
+The shared check creates `tassadar_health.replication_probe` if needed, verifies
+its marker and layout, and cleans up only records with the current run UUID.
+Do not run concurrent recovery tests against the same cluster.
 
 This role does not recover a complete cluster outage. Full-cluster crash
 recovery requires selecting the most advanced node from Galera state before

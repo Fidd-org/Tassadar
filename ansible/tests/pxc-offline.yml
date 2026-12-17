@@ -1,0 +1,133 @@
+---
+- name: Test rootless offline deployment classification using synthetic probes
+  hosts: pxc
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_cluster_name: tassadar-pxc
+    pxc_offline_image_id: "{{ 'sha256:' ~ 'a' * 64 }}"
+    pxc_health:
+      wsrep_cluster_size: '3'
+      wsrep_cluster_status: Primary
+      wsrep_local_state_comment: Synced
+      wsrep_connected: 'ON'
+      wsrep_ready: 'ON'
+      wsrep_cluster_name: tassadar-pxc
+      datadir: /var/lib/mysql/
+      wsrep_cluster_state_uuid: 11111111-2222-3333-4444-555555555555
+  tasks:
+    - name: Execute production guard positive and negative scenarios
+      ansible.builtin.include_tasks: pxc-offline-case.yml
+      loop:
+        - {name: fresh, baseline: fresh, nodes: {}, status: {}, accepted: true, mode: fresh}
+        - {name: healthy, baseline: healthy, nodes: {}, status: {}, accepted: true, mode: healthy}
+        - {name: refuse-partial, baseline: healthy, nodes: {pxc-3: fresh}, status: {}, accepted: false}
+        - {name: refuse-auth-error, baseline: healthy, nodes: {pxc-2: auth-failed}, status: {}, accepted: false}
+        - {name: refuse-writable-root, baseline: healthy, nodes: {pxc-1: writable-root}, status: {}, accepted: false}
+        - {name: refuse-other-image, baseline: healthy, nodes: {pxc-3: wrong-image}, status: {}, accepted: false}
+        - {name: refuse-inactive-unit, baseline: healthy, nodes: {pxc-1: inactive-unit}, status: {}, accepted: false}
+        - {name: refuse-two-members, baseline: healthy, nodes: {}, status: {pxc-1: {wsrep_cluster_size: '2'}}, accepted: false}
+        - {name: refuse-nonprimary, baseline: healthy, nodes: {}, status: {pxc-1: {wsrep_cluster_status: Non-Primary}}, accepted: false}
+        - {name: refuse-wrong-name, baseline: healthy, nodes: {}, status: {pxc-2: {wsrep_cluster_name: another}}, accepted: false}
+        - {name: refuse-wrong-datadir, baseline: healthy, nodes: {}, status: {pxc-3: {datadir: /other}}, accepted: false}
+        - {name: refuse-desynced, baseline: healthy, nodes: {}, status: {pxc-1: {wsrep_local_state_comment: Donor}}, accepted: false}
+        - {name: refuse-split-identity, baseline: healthy, nodes: {}, status: {pxc-2: {wsrep_cluster_state_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}}, accepted: false}
+        - {name: refuse-zero-identity, baseline: healthy, nodes: {}, status: {pxc-3: {wsrep_cluster_state_uuid: 00000000-0000-0000-0000-000000000000}}, accepted: false}
+      loop_control:
+        loop_var: pxc_case
+        label: "{{ pxc_case.name }}"
+
+- name: Test production target authentication guard without touching services
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_tasks: pxc-offline-auth-case.yml
+      loop:
+        - {name: running-authenticated, exists: 0, running: 'true', sql: 0, accepted: true}
+        - {name: refuse-running-unknown-auth, exists: 0, running: 'true', sql: 1, accepted: false}
+        - {name: stopped-no-sql, exists: 0, running: 'false', sql: 1, accepted: true}
+        - {name: fresh-target-no-container, exists: 1, running: '', sql: 2, accepted: true}
+        - {name: refuse-unknown-running-state, exists: 0, running: '', sql: 1, accepted: false}
+      loop_control:
+        loop_var: pxc_auth_case
+        label: "{{ pxc_auth_case.name }}"
+
+- name: Test actual delegated user-bus environment with different synthetic UIDs
+  hosts: pxc
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Supply synthetic node UID facts only for environment rendering
+      ansible.builtin.set_fact:
+        ansible_facts:
+          user_uid: "{{ {'pxc-1': 2001, 'pxc-2': 2002, 'pxc-3': 2003}[inventory_hostname] }}"
+    - name: Load the production user-bus defaults
+      ansible.builtin.include_vars: ../roles/pxc_offline/defaults/main.yml
+    - name: Observe the delegated target environment with an inert local command
+      ansible.builtin.command:
+        argv: [python3, -c, "import os; print(os.environ['XDG_RUNTIME_DIR']); print(os.environ['DBUS_SESSION_BUS_ADDRESS'])"]
+      environment: "{{ pxc_offline_environment }}"
+      delegate_to: pxc-2
+      register: pxc_bus_probe
+      changed_when: false
+      run_once: true
+    - name: Require target UID instead of source UID
+      ansible.builtin.assert:
+        that:
+          - pxc_bus_probe.stdout_lines == ['/run/user/2002', 'unix:path=/run/user/2002/bus']
+      run_once: true
+    - ansible.builtin.debug:
+        msg: PASS delegated-user-bus
+      run_once: true
+
+- name: Test production invocation with the actual Ansible tuple of run tags
+  hosts: pxc
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_container_engine: podman
+    pxc_data_path: /data/percona
+  tasks:
+    - name: Supply synthetic supported facts without starting a runtime
+      ansible.builtin.set_fact:
+        ansible_facts:
+          distribution: Debian
+          distribution_major_version: '13'
+          architecture: x86_64
+          service_mgr: systemd
+          user_uid: 2101
+          user_dir: /home/pxcadmin
+    - name: Run the actual rootless invocation guard with native magic variables
+      ansible.builtin.import_role:
+        name: pxc_offline
+        tasks_from: invocation
+    - ansible.builtin.debug:
+        msg: PASS native-Ansible-run-tags
+      run_once: true
+
+- name: Test production image identity guard with the actual Podman ID representation
+  hosts: pxc-1
+  connection: local
+  gather_facts: false
+  vars:
+    pxc_offline_image_id: "{{ 'sha256:' ~ 'a' * 64 }}"
+    pxc_image_fixture:
+      Id: "{{ 'a' * 64 }}"
+      Os: linux
+      Architecture: amd64
+      Config: {User: '1001'}
+  tasks:
+    - ansible.builtin.include_tasks: pxc-offline-image-case.yml
+      loop:
+        - {name: raw-Podman-image-ID, accepted: true}
+        - {name: prefixed-image-ID, accepted: true, change: {Id: "{{ 'sha256:' ~ 'a' * 64 }}"}}
+        - {name: refuse-other-config-ID, accepted: false, change: {Id: "{{ 'b' * 64 }}"}}
+        - {name: refuse-root-image, accepted: false, change: {Config: {User: '0'}}}
+        - {name: refuse-arm-image, accepted: false, change: {Architecture: arm64}}
+        - {name: refuse-nonlinux-image, accepted: false, change: {Os: windows}}
+        - {name: refuse-ambiguous-image-records, accepted: false, duplicate: true}
+        - {name: refuse-empty-image-records, accepted: false, empty: true}
+      loop_control:
+        loop_var: pxc_image_case
+        label: "{{ pxc_image_case.name }}"

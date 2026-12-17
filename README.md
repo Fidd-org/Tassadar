@@ -264,7 +264,8 @@ inventory and connect through the bastion. They never run infrastructure
 plan/apply/destroy. Required settings: Spaces credentials, `ANSIBLE_SSH_PRIVATE_KEY`,
 `INFRA_SSH_PUBLIC_KEY` and `PXC_ROOT_PASSWORD`; no DigitalOcean API token or
 Grafana password. Missing/empty state fails before remote service operations.
-Verify uses the dedicated `percona.example` test table and writes test records.
+Verify checks the marked `tassadar_health.replication_probe` table and writes,
+reads and removes only records for its own run ID. It never resets an existing table.
 For a fresh deploy, optionally enable **test_recovery** (off by default).
 After installation and replication checks, this selects a random PXC node,
 stops its MySQL service, checks writes through the other two nodes, recovers

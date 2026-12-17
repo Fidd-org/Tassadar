@@ -1,0 +1,47 @@
+---
+- name: Select a per-host input fixture
+  ansible.builtin.set_fact:
+    pxc_case_node: "{{ pxc_case.nodes.get(inventory_hostname, pxc_case.baseline) }}"
+    pxc_case_rejected: false
+
+- name: Set successful synthetic probe results
+  ansible.builtin.set_fact:
+    pxc_data_empty: "{{ pxc_case_node == 'fresh' }}"
+    pxc_offline_exists: "{{ {'rc': 1 if pxc_case_node == 'fresh' else 0} }}"
+    pxc_offline_definitions:
+      results: "{{ [{'stat': {'exists': pxc_case_node != 'fresh'}}] * 4 }}"
+    pxc_offline_unit_states:
+      results: [{rc: "{{ 3 if pxc_case_node == 'inactive-unit' else 0 }}"}, {rc: 3}]
+    pxc_offline_container:
+      State: {Running: true}
+      Image: "{{ 'sha256:' ~ ('b' * 64 if pxc_case_node == 'wrong-image' else 'a' * 64) }}"
+      HostConfig: {ReadonlyRootfs: "{{ pxc_case_node != 'writable-root' }}"}
+    pxc_offline_status: "{{ pxc_health | combine(pxc_case.status.get(inventory_hostname, {})) if pxc_case_node not in ['fresh', 'auth-failed'] else {} }}"
+
+- name: Run the actual production offline classifier
+  block:
+    - ansible.builtin.import_tasks: ../roles/pxc_offline/tasks/classify.yml
+  rescue:
+    - name: Require only the expected classification rejection
+      ansible.builtin.assert:
+        that:
+          - not pxc_case.accepted
+          - ansible_failed_task.name == 'Require either three empty new nodes or one healthy existing cluster'
+      run_once: true
+    - name: Clear run-once propagation only after the exact expected guard failure
+      ansible.builtin.meta: clear_host_errors
+    - ansible.builtin.set_fact:
+        pxc_case_rejected: true
+      run_once: true
+
+- name: Require exactly the expected classifier result
+  ansible.builtin.assert:
+    that:
+      - pxc_case_rejected == (not pxc_case.accepted)
+      - pxc_case_rejected or pxc_deployment_mode == pxc_case.mode
+  run_once: true
+
+- name: Report the verified classifier scenario
+  ansible.builtin.debug:
+    msg: "PASS {{ pxc_case.name }}"
+  run_once: true

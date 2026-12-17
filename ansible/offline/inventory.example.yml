@@ -1,0 +1,20 @@
+---
+all:
+  children:
+    pxc:
+      vars:
+        ansible_user: pxcadmin
+        ansible_port: 22
+        ansible_connection: ssh
+        ansible_python_interpreter: /usr/bin/python3
+        # Каталог на уже смонтированном отдельном ext4-диске; можно переопределить под хостом.
+        pxc_data_path: /data/percona
+      hosts:
+        pxc-1:
+          ansible_host: 192.0.2.11
+        pxc-2:
+          ansible_host: 192.0.2.12
+        pxc-3:
+          ansible_host: 192.0.2.13
+          # pxc_data_path: /data/percona-new
+          # ansible_port: 2222

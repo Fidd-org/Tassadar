@@ -1,0 +1,28 @@
+---
+- name: Require an authorized target and pin the history through final verification
+  ansible.builtin.assert:
+    that:
+      - hostvars[pxc_recovery_node].pxc_recovery_validated | default(false) | bool
+      - hostvars[pxc_recovery_node].pxc_recovery_original_uuid is defined
+    fail_msg: Run recovery preflight before restarting a node.
+
+- name: Refresh membership immediately before any stop
+  ansible.builtin.include_tasks: recovery-check.yml
+
+- name: Rejoin only a target still outside the original Primary
+  ansible.builtin.include_tasks: rejoin.yml
+  when: not pxc_offline_rejoined
+
+- name: Verify cluster health and replication even after a spontaneous rejoin
+  ansible.builtin.include_role:
+    name: pxc_verify
+  vars:
+    pxc_expected_cluster_uuid: "{{ hostvars[pxc_recovery_node].pxc_recovery_original_uuid }}"
+
+- name: Restore autostart after an interrupted maintenance stop on an already healthy node
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: "{{ pxc_offline_home }}/cluster-ready"
+    mode: '0644'
+  delegate_to: "{{ pxc_recovery_node }}"
+  when: pxc_offline_rejoined and pxc_maintenance_active | default(false)

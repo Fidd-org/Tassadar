@@ -1,0 +1,20 @@
+---
+- ansible.builtin.set_fact:
+    pxc_offline_target_exists: "{{ {'rc': pxc_auth_case.exists} }}"
+    pxc_offline_target_running: "{{ {'stdout': pxc_auth_case.running} }}"
+    pxc_offline_target_status: "{{ {'rc': pxc_auth_case.sql} }}"
+    pxc_auth_rejected: false
+- block:
+    - ansible.builtin.import_tasks: ../roles/pxc_offline/tasks/target-auth-guard.yml
+  rescue:
+    - ansible.builtin.assert:
+        that:
+          - not pxc_auth_case.accepted
+          - ansible_failed_task.name == 'Refuse changing a running target whose database cannot be authenticated'
+    - ansible.builtin.set_fact:
+        pxc_auth_rejected: true
+- ansible.builtin.assert:
+    that:
+      - pxc_auth_rejected == (not pxc_auth_case.accepted)
+- ansible.builtin.debug:
+    msg: "PASS {{ pxc_auth_case.name }}"

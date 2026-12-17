@@ -1,0 +1,22 @@
+---
+- name: Require one complete rootless offline cluster
+  ansible.builtin.assert:
+    that:
+      - pxc_container_engine == 'podman'
+      - pxc_require_runtime_password | bool
+      - ansible_facts.distribution == 'Debian'
+      - ansible_facts.distribution_major_version == '13'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.service_mgr == 'systemd'
+      - ansible_facts.user_uid | int != 0
+      - groups.get('pxc', []) | sort == ['pxc-1', 'pxc-2', 'pxc-3']
+      - ansible_play_hosts_all | sort == groups['pxc'] | sort
+      - ansible_limit | default('') | length == 0
+      - not ansible_check_mode
+      - ansible_run_tags | default(['all']) | list == ['all']
+      - ansible_skip_tags | default([]) | length == 0
+      - pxc_offline_runtime in ['auto', 'runc', 'crun']
+      - pxc_data_path is match('^/[A-Za-z0-9_./-]+$')
+      - pxc_offline_home is match('^/[A-Za-z0-9_./-]+$')
+      - pxc_offline_home == ansible_facts.user_dir ~ '/.local/share/tassadar-pxc'
+    fail_msg: Use three Debian 13 amd64/systemd nodes, a non-root SSH user and an explicit pxc_data_path. Partial invocations and become are forbidden.

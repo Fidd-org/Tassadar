@@ -1,0 +1,24 @@
+---
+- name: Reinspect storage immediately before creating a data directory
+  ansible.builtin.include_tasks: storage.yml
+
+- name: Refuse newly appearing data during initial deployment
+  ansible.builtin.assert:
+    that:
+      - pxc_deployment_mode | default('') != 'fresh' or pxc_data_empty | bool
+    fail_msg: Data appeared after fresh preflight; refusing initialization.
+
+- name: Create a missing directory as the rootless user
+  ansible.builtin.file:
+    path: "{{ pxc_data_path }}"
+    state: directory
+    mode: '0700'
+  when: not pxc_offline_storage.exists
+
+- name: Remove only an empty ext4 lost+found directory
+  ansible.builtin.command:
+    argv: [rmdir, "{{ pxc_data_path }}/lost+found"]
+  register: pxc_offline_lost_found_removed
+  failed_when: false
+  changed_when: pxc_offline_lost_found_removed.rc == 0
+  when: pxc_data_empty | bool

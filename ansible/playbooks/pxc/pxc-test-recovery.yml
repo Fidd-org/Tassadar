@@ -71,7 +71,8 @@
     - name: Create the isolated recovery test table
       ansible.builtin.command: >-
         {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-        --execute="CREATE TABLE IF NOT EXISTS percona.recovery_probe (
+        --execute="CREATE DATABASE IF NOT EXISTS percona;
+        CREATE TABLE IF NOT EXISTS percona.recovery_probe (
         run_id CHAR(32) NOT NULL,
         phase VARCHAR(16) NOT NULL,
         writer VARCHAR(30) NOT NULL,

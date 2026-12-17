@@ -1,0 +1,4 @@
+---
+- name: Validate both survivors and the target before preparing it
+  ansible.builtin.include_tasks: recovery-preflight.yml
+  run_once: true

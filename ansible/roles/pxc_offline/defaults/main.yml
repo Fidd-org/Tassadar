@@ -1,0 +1,21 @@
+---
+pxc_require_runtime_password: true
+pxc_offline_home: "{{ ansible_facts.user_dir }}/.local/share/tassadar-pxc"
+pxc_offline_units: "{{ ansible_facts.user_dir }}/.config/containers/systemd"
+# Delegated joins/recovery must address the target user's bus, not the initiating node's UID.
+pxc_offline_effective_uid: >-
+  {{ (ansible_delegated_vars | default({}) | dict2items | map(attribute='value') | first | default({}))
+     .get('ansible_facts', {}).get('user_uid', hostvars[inventory_hostname].ansible_facts.user_uid) }}
+pxc_offline_runtime_dir: "/run/user/{{ pxc_offline_effective_uid }}/tassadar-pxc"
+pxc_offline_runtime: auto
+pxc_start_timeout: 900
+pxc_sync_timeout: 1800
+pxc_poll_interval: 10
+pxc_offline_health_query: >-
+  SHOW GLOBAL VARIABLES WHERE Variable_name IN ('datadir','wsrep_cluster_name');
+  SHOW GLOBAL STATUS WHERE Variable_name IN
+  ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment',
+  'wsrep_connected','wsrep_ready','wsrep_cluster_state_uuid');
+pxc_offline_environment:
+  XDG_RUNTIME_DIR: "/run/user/{{ pxc_offline_effective_uid }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ pxc_offline_effective_uid }}/bus"

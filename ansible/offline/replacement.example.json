@@ -1,0 +1,7 @@
+{
+  "ansible_host": "192.0.2.23",
+  "ansible_port": 22,
+  "pxc_data_path": "/data/percona-new",
+  "pxc_data_uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+  "ssh_host_key": "ssh-ed25519 REPLACE_WITH_VERIFIED_BASE64_PUBLIC_HOST_KEY"
+}

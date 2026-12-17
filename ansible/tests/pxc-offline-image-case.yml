@@ -1,0 +1,19 @@
+---
+- ansible.builtin.set_fact:
+    pxc_offline_loaded_image:
+      stdout: "{{ [] | to_json if pxc_image_case.empty | default(false) else ([pxc_image_fixture | combine(pxc_image_case.change | default({}), recursive=true)] * (2 if pxc_image_case.duplicate | default(false) else 1)) | to_json }}"
+    pxc_image_rejected: false
+- block:
+    - ansible.builtin.import_tasks: ../roles/pxc_offline/tasks/image-guard.yml
+  rescue:
+    - ansible.builtin.assert:
+        that:
+          - not pxc_image_case.accepted
+          - ansible_failed_task.name == 'Require the verified image identity, platform and database user'
+    - ansible.builtin.set_fact:
+        pxc_image_rejected: true
+- ansible.builtin.assert:
+    that:
+      - pxc_image_rejected == (not pxc_image_case.accepted)
+- ansible.builtin.debug:
+    msg: "PASS {{ pxc_image_case.name }}"

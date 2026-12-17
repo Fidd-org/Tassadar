@@ -1,0 +1,12 @@
+---
+- name: Require the verified image identity, platform and database user
+  ansible.builtin.assert:
+    that:
+      - pxc_offline_loaded_image.stdout | from_json | length == 1
+      - >-
+        ('sha256:' ~ ((pxc_offline_loaded_image.stdout | from_json | first).Id
+         | regex_replace('^sha256:', ''))) == pxc_offline_image_id
+      - (pxc_offline_loaded_image.stdout | from_json | first).Architecture == 'amd64'
+      - (pxc_offline_loaded_image.stdout | from_json | first).Os == 'linux'
+      - (pxc_offline_loaded_image.stdout | from_json | first).Config.User == '1001'
+  no_log: true

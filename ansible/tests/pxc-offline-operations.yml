@@ -1,0 +1,118 @@
+---
+- name: Verify the actual optional filesystem UUID guard without changing disks
+  hosts: pxc-1
+  gather_facts: false
+  tasks:
+    - name: Accept the expected prepared filesystem
+      ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/storage-identity.yml
+      vars:
+        pxc_offline_storage:
+          identity:
+            filesystem_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+        pxc_data_uuid: AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE
+    - ansible.builtin.debug:
+        msg: PASS expected-uuid
+
+    - name: Reject a different mounted filesystem
+      block:
+        - ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/storage-identity.yml
+          vars:
+            pxc_offline_storage:
+              identity:
+                filesystem_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+            pxc_data_uuid: 11111111-2222-3333-4444-555555555555
+        - ansible.builtin.fail:
+            msg: Unexpected acceptance of a wrong filesystem
+      rescue:
+        - ansible.builtin.assert:
+            that:
+              - "'prepared data filesystem UUID differs' in ansible_failed_result.msg"
+        - ansible.builtin.debug:
+            msg: PASS refuse-other-uuid
+
+    - name: Preserve the original inventory without an explicit UUID requirement
+      ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/storage-identity.yml
+      vars:
+        pxc_offline_storage:
+          identity:
+            filesystem_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+    - ansible.builtin.debug:
+        msg: PASS optional-uuid-compatible
+
+- name: Exercise the last recovery decision without touching services
+  hosts: pxc-1
+  gather_facts: false
+  vars:
+    pxc_recovery_node: pxc-3
+    pxc_cluster_name: test
+    pxc_offline_target_exists: {rc: 0}
+    pxc_target_unit: {stdout: active}
+    pxc_offline_survivors:
+      - wsrep_cluster_size: '3'
+        wsrep_cluster_state_uuid: 11111111-2222-3333-4444-555555555555
+    pxc_target_sql:
+      wsrep_cluster_name: test
+      datadir: /var/lib/mysql/
+      wsrep_cluster_state_uuid: 11111111-2222-3333-4444-555555555555
+      wsrep_cluster_size: '3'
+      wsrep_cluster_status: Primary
+      wsrep_local_state_comment: Synced
+      wsrep_ready: 'ON'
+      wsrep_connected: 'ON'
+  tasks:
+    - ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/recovery-decision.yml
+    - ansible.builtin.assert:
+        that: pxc_offline_rejoined
+
+    - name: Reject a target still synchronizing instead of stopping it
+      block:
+        - ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/recovery-decision.yml
+          vars:
+            pxc_offline_survivors:
+              - wsrep_cluster_size: '2'
+            pxc_target_sql: {wsrep_cluster_status: Non-Primary, wsrep_local_state_comment: Joining, wsrep_cluster_name: test, datadir: /var/lib/mysql/}
+        - ansible.builtin.fail:
+            msg: Unexpected authorization for an ongoing transfer
+      rescue:
+        - ansible.builtin.assert:
+            that: "'No stop authorized' in ansible_failed_result.msg"
+
+    - name: Allow recovery of a confirmed inactive target with two survivors
+      ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/recovery-decision.yml
+      vars:
+        pxc_offline_survivors:
+          - wsrep_cluster_size: '2'
+        pxc_target_sql: {}
+        pxc_offline_target_exists: {rc: 1}
+        pxc_target_unit: {stdout: inactive}
+    - ansible.builtin.assert:
+        that: not pxc_offline_rejoined
+
+    - name: Auto selection must never stop an active Non-Primary
+      block:
+        - ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/recovery-decision.yml
+          vars:
+            pxc_auto_target_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+            pxc_offline_survivors:
+              - wsrep_cluster_size: '2'
+            pxc_target_sql: {wsrep_cluster_status: Non-Primary, wsrep_local_state_comment: Synced, wsrep_cluster_name: test, datadir: /var/lib/mysql/}
+        - ansible.builtin.fail:
+            msg: Unexpected stop authorization
+      rescue:
+        - ansible.builtin.assert:
+            that: "'No stop authorized' in ansible_failed_result.msg"
+
+    - name: Refuse disk change after interactive approval
+      block:
+        - ansible.builtin.include_tasks: ../roles/pxc_offline/tasks/storage-identity.yml
+          vars:
+            pxc_recovery_node: pxc-1
+            pxc_auto_target_uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+            pxc_offline_storage:
+              identity:
+                filesystem_uuid: 11111111-2222-3333-4444-555555555555
+        - ansible.builtin.fail:
+            msg: Unexpected acceptance of a changed target disk
+      rescue:
+        - ansible.builtin.assert:
+            that: "'confirmed target filesystem changed' in ansible_failed_result.msg"

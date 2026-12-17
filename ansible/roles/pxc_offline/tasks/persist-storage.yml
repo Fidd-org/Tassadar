@@ -1,0 +1,6 @@
+---
+- name: Persist the validated filesystem identity for every subsequent startup
+  ansible.builtin.copy:
+    content: "{{ pxc_offline_storage.identity | to_json }}\n"
+    dest: "{{ pxc_offline_home }}/storage.json"
+    mode: '0600'

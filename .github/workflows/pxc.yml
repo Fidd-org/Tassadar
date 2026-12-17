@@ -344,6 +344,6 @@ jobs:
             echo
             echo 'This workflow reads infrastructure outputs and never runs infrastructure plan/apply/destroy.'
             echo 'Deploy bootstraps only three new empty nodes and verifies them. When test_recovery is enabled, it then tests recovery by stopping MySQL on one randomly selected PXC node. An existing healthy cluster is verified without the outage test.'
-            echo 'Verify writes and reads the dedicated percona.example test table; application data is not tested.'
+            echo 'Verify writes, reads and cleans up only its own run in tassadar_health.replication_probe; application data is not tested.'
             echo 'Recover rejoins one selected node. Test-recovery deliberately stops MySQL on that node and verifies writes before, during, and after the outage.'
           } >> "$GITHUB_STEP_SUMMARY"

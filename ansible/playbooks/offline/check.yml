@@ -1,0 +1,17 @@
+---
+- name: Check direct Debian hosts, rootless Podman and separate storage
+  hosts: pxc
+  become: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Load the reviewed shared image and database defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+  tasks:
+    - name: Validate rootless prerequisites without installing software
+      ansible.builtin.import_role:
+        name: pxc_offline
+        public: true
+      environment: "{{ pxc_offline_environment }}"
+      tags: [always]

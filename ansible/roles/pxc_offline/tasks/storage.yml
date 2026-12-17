@@ -1,0 +1,43 @@
+---
+- name: Inspect the separate data filesystem without changing it
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/storage.py inspect {{ pxc_data_path | quote }} {{ (pxc_offline_home ~ '/storage.json') | quote }}"
+    executable: /usr/bin/python3
+  register: pxc_offline_storage_probe
+  changed_when: false
+
+- name: Record the validated filesystem identity
+  ansible.builtin.set_fact:
+    pxc_offline_storage: "{{ pxc_offline_storage_probe.stdout | trim | from_json }}"
+
+- name: Validate the expected prepared filesystem identity
+  ansible.builtin.import_tasks: storage-identity.yml
+
+- name: Inspect existing data without following symbolic links
+  ansible.builtin.include_role:
+    name: pxc_preflight
+    tasks_from: read-data
+  vars:
+    pxc_inspection_path: "{{ pxc_data_path }}"
+  when: pxc_offline_storage.exists
+
+- name: A missing child directory is empty only on the already validated separate disk
+  ansible.builtin.set_fact:
+    pxc_data_empty: true
+  when: not pxc_offline_storage.exists
+
+- name: Inspect the data directory owner without changing ownership
+  ansible.builtin.stat:
+    path: "{{ pxc_data_path }}"
+    get_checksum: false
+    get_mime: false
+  register: pxc_offline_data_owner
+
+- name: Require existing directories to belong to the SSH user
+  ansible.builtin.assert:
+    that:
+      - >-
+        not pxc_offline_storage.exists or
+        (pxc_offline_data_owner.stat.uid == ansible_facts.user_uid | int and
+         pxc_offline_data_owner.stat.gid == ansible_facts.user_gid | int)
+    fail_msg: Give the rootless SSH user ownership of its data directory first. Existing files are never recursively chowned.

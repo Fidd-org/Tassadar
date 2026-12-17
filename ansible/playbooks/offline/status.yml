@@ -1,0 +1,33 @@
+---
+- name: Observe each offline node without changing services or data
+  hosts: pxc
+  gather_facts: false
+  become: false
+  ignore_unreachable: true
+  tasks:
+    - name: Load the expected cluster name from the deployment defaults
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+
+    - name: Read node runtime, storage and optional SQL status
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../../roles/pxc_offline/files/status.py {{ pxc_data_path | quote }} {{ pxc_data_uuid | default('') | quote }}"
+        executable: /usr/bin/python3
+      environment:
+        PXC_ROOT_PASSWORD: "{{ lookup('env', 'PXC_ROOT_PASSWORD') }}"
+      register: pxc_status_probe
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Save only the probe response on the controller
+      ansible.builtin.copy:
+        content: >-
+          {{ {'unreachable': pxc_status_probe.unreachable | default(false),
+              'rc': pxc_status_probe.rc | default(1), 'expected_cluster_name': pxc_cluster_name,
+              'report': pxc_status_probe.stdout | default('') if pxc_status_probe.rc | default(1) == 0 else ''} | to_json }}
+        dest: "{{ pxc_status_output_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true

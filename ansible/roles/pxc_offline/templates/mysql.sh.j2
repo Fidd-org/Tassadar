@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Batch SQL only: do not attach stdin/TTY (including when run under timeout).
+# Forward the password by environment name only; never put its value in argv.
+set +x
+set -euo pipefail
+exec {{ pxc_container_cli | map('quote') | join(' ') }} exec --env MYSQL_PWD tassadar-pxc \
+  /usr/bin/mysql --protocol=socket --socket=/var/run/mysqld/mysqld.sock "$@" </dev/null

@@ -1,0 +1,27 @@
+---
+- name: Validate PXC node recovery parameters
+  ansible.builtin.assert:
+    that:
+      - groups['pxc'] | sort == ['pxc-1', 'pxc-2', 'pxc-3']
+      - ansible_play_hosts_all | sort == groups['pxc'] | sort
+      - ansible_limit | default('') | length == 0
+      - not ansible_check_mode
+      - pxc_recovery_node | default('') in groups['pxc']
+      - pxc_recovery_allow_sst | default(false) | bool
+      - not (pxc_recovery_donor | default('')) or pxc_recovery_donor in groups['pxc'] | difference([pxc_recovery_node])
+    fail_msg: Select one target, a different optional donor and explicitly authorize SST.
+
+- name: Validate the original membership and target
+  ansible.builtin.include_tasks: recovery-check.yml
+
+- name: Check recovery node connectivity before preparing MySQL
+  ansible.builtin.include_tasks: "{{ role_path }}/../pxc_recover_node/tasks/network.yml"
+  when: not pxc_offline_rejoined
+
+- name: Pin the original history and authorize preparation only
+  ansible.builtin.set_fact:
+    pxc_recovery_original_uuid: "{{ pxc_offline_survivors[0].wsrep_cluster_state_uuid }}"
+    pxc_recovery_validated: true
+    pxc_recovery_needs_install: "{{ not pxc_offline_rejoined }}"
+  delegate_to: "{{ pxc_recovery_node }}"
+  delegate_facts: true

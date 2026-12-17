@@ -126,7 +126,7 @@ Local fixtures validate inventory/Ansible behaviour, not real SSH reachability.
 
 Run Manage infrastructure / apply first for resources and monitoring, then
 Manage PXC / deploy for the database. Manage PXC / verify checks an existing
-cluster, including test writes to percona.example. Deploy always includes
+cluster, including test writes to `tassadar_health.replication_probe`. Deploy always includes
 verification. With test_recovery enabled (off by default), a successful fresh
 deploy also randomly selects one of the three nodes and runs pxc-test-recovery.yml:
 it stops MySQL, checks writes through both survivors, recovers the node and
@@ -293,7 +293,8 @@ Partial `install`/`cluster` runs, `--skip-tags`, `--limit` and
 classification or verification needed for safe deployment. The standalone
 verification playbook checks credentials/host selection and shared SQL checks.
 
-The verifier writes only the dedicated `percona.example` test table.
+The verifier checks the marker and structure of `tassadar_health.replication_probe`
+before writing and removes only its own run's records.
 It does not test database recovery or automatically restart an unhealthy cluster.
 After an interrupted initial install/bootstrap, inspect the state before choosing
 a recovery procedure; this version does not auto-resume a partial bootstrap.
@@ -362,7 +363,7 @@ Recovery checks TCP port 4567 on both survivors from the target node before
 preparing it, and runs the shared `pxc_verify` health and write/read checks after
 joining. The TCP check does not cover reverse traffic, UDP, or the SST/IST ports;
 those transfers are validated by the real synchronization step. Shared
-verification resets only the dedicated `percona.example` test table.
+verification isolates its writes in `tassadar_health.replication_probe` by run UUID.
 The complete recovery playbook then verifies monitoring with targets regenerated
 from inventory; it does not finish successfully if exporter/Prometheus/dashboard
 verification fails. The pxc_recover_node role alone remains responsible for DB
@@ -392,7 +393,7 @@ acknowledgement before any database writes or service changes. It:
 6. verifies the baseline and outage records on every node, including the
    recovered node.
 
-The test uses `percona.recovery_probe`, separate from `percona.example`, so
+The test creates its own `percona.recovery_probe`, separate from `tassadar_health.replication_probe`, so
 recovery's ordinary replication check cannot erase the outage evidence. Records
 are isolated by a random run ID. Final verification attempts to delete only
 that run's records, including when the final read check fails. Earlier failures
@@ -513,3 +514,10 @@ sudo fail2ban-client set sshd-maxauth unbanip <address>
 
 If the current source address is blocked, use another authorized connection or
 the provider console. Correct the SSH key before retrying automation repeatedly.
+
+## Offline Debian / rootless Podman
+
+Для прямого подключения через inventory и PKCS#11 ssh-agent, без OpenTofu,
+интернета на нодах и bastion: [краткая инструкция](offline/README.md).
+Это отдельный rootless сценарий для трёх Debian 13 amd64 нод; существующие
+cloud playbooks сохраняют свой rootful режим.

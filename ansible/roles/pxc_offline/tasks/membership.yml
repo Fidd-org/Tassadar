@@ -1,0 +1,36 @@
+---
+- name: Read health from both survivor nodes
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - --user=root
+      - --batch
+      - --skip-column-names
+      - "--execute={{ pxc_offline_health_query }}"
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['pxc'] | difference([pxc_recovery_node]) | sort }}"
+  changed_when: false
+  register: pxc_offline_survivor_probe
+  no_log: true
+
+- name: Decode successful survivor statuses
+  ansible.builtin.set_fact:
+    pxc_offline_survivors:
+      - "{{ dict(pxc_offline_survivor_probe.results[0].stdout_lines | map('split', '\t')) }}"
+      - "{{ dict(pxc_offline_survivor_probe.results[1].stdout_lines | map('split', '\t')) }}"
+  no_log: true
+
+- name: Require healthy survivors with one nonzero UUID and consistent membership
+  ansible.builtin.assert:
+    that:
+      - item.get('wsrep_cluster_size', '') in pxc_offline_allowed_sizes
+      - item | pxc_sql_healthy(pxc_offline_survivors[0].wsrep_cluster_size, pxc_cluster_name, pxc_offline_survivors[0].wsrep_cluster_state_uuid)
+      - pxc_expected_cluster_uuid is not defined or item.wsrep_cluster_state_uuid == pxc_expected_cluster_uuid
+      - >-
+        hostvars[pxc_recovery_node].pxc_recovery_original_uuid is not defined or
+        item.wsrep_cluster_state_uuid == hostvars[pxc_recovery_node].pxc_recovery_original_uuid
+    fail_msg: The remaining two nodes cannot safely retain this cluster; no stop authorized.
+  loop: "{{ pxc_offline_survivors }}"
+  no_log: true

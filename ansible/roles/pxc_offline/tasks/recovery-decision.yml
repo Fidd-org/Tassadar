@@ -1,0 +1,25 @@
+---
+- name: Recognize a target that has already rejoined the original Primary
+  ansible.builtin.set_fact:
+    pxc_offline_rejoined: >-
+      {{ pxc_offline_survivors[0].wsrep_cluster_size == '3' and
+         pxc_target_unit.stdout | trim == 'active' and
+         pxc_target_sql | pxc_sql_healthy(3, pxc_cluster_name, pxc_offline_survivors[0].wsrep_cluster_state_uuid) }}
+
+- name: Refuse an independent Primary, incomplete view or ongoing start or transfer
+  ansible.builtin.assert:
+    that:
+      - >-
+        pxc_offline_rejoined or
+        (pxc_offline_survivors[0].wsrep_cluster_size == '2' and
+         (hostvars[pxc_recovery_node].pxc_recovery_needs_install | default(true)) and
+         ((pxc_target_unit.stdout | trim in ['inactive', 'failed'] and
+           (pxc_offline_target_exists.rc == 1 or pxc_offline_target_running.stdout | default('') | trim == 'false') and
+           not pxc_target_sql) or
+          (pxc_auto_target_uuid is not defined and
+           pxc_target_unit.stdout | trim == 'active' and
+           pxc_target_sql.get('wsrep_cluster_status') == 'Non-Primary' and
+           pxc_target_sql.get('wsrep_local_state_comment') in ['Initialized', 'Synced'] and
+           pxc_target_sql.get('wsrep_cluster_name') == pxc_cluster_name and
+           pxc_target_sql.get('datadir', '').rstrip('/') == '/var/lib/mysql')))
+    fail_msg: Recovery target or membership changed or is in transition; inspect status before retrying. No stop authorized.

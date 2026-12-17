@@ -1,0 +1,36 @@
+---
+- name: Refresh both survivors and require the original history
+  ansible.builtin.include_tasks: membership.yml
+  vars:
+    pxc_offline_allowed_sizes: ['2', '3']
+
+- name: Refresh SQL state on the recovery target
+  ansible.builtin.command:
+    argv: ["{{ pxc_mysql_client }}", --user=root, --batch, --skip-column-names, "--execute={{ pxc_offline_health_query }}"]
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_recovery_target_status
+  changed_when: false
+  failed_when: false
+  delegate_to: "{{ pxc_recovery_node }}"
+  no_log: true
+
+- name: Require reliable target authentication or an actually stopped container
+  ansible.builtin.include_tasks: target-state.yml
+  vars:
+    pxc_offline_target_status: "{{ pxc_recovery_target_status }}"
+
+- name: Check for a concurrent systemd start or restart
+  ansible.builtin.command:
+    argv: [systemctl, --user, is-active, pxc.service]
+  delegate_to: "{{ pxc_recovery_node }}"
+  register: pxc_target_unit
+  changed_when: false
+  failed_when: pxc_target_unit.rc not in [0, 3, 4]
+
+- name: Decide whether to rejoin or only verify
+  ansible.builtin.include_tasks: recovery-decision.yml
+  vars:
+    pxc_target_sql: >-
+      {{ dict(pxc_recovery_target_status.stdout_lines | map('split', '\t'))
+         if pxc_recovery_target_status.rc | default(1) == 0 else {} }}

@@ -21,3 +21,11 @@ override.tf.json
 
 # Local working plans and notes
 .agent-notes/
+
+# Offline PXC operator artifacts (never commit keys, host lists or image archives)
+ansible/offline/local/
+ansible/offline/bundles/
+
+__pycache__/
+
+.venv/

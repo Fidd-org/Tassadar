@@ -1,0 +1,74 @@
+---
+- name: Stop bootstrap service on recovery node
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ pxc_bootstrap_service }}"
+    state: stopped
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Stop regular MySQL service on recovery node
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ pxc_service }}"
+    state: stopped
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Read PXC TLS files from healthy donor
+  ansible.builtin.slurp:
+    src: "{{ hostvars[pxc_offline_selected_donor].pxc_data_path }}/{{ item }}"
+  loop: "{{ pxc_tls_files }}"
+  register: pxc_recovery_tls_file_content
+  vars:
+    pxc_offline_selected_donor: >-
+      {{ pxc_recovery_donor | default(groups['pxc'] | difference([pxc_recovery_node]) | sort | first, true) }}
+  delegate_to: "{{ pxc_offline_selected_donor }}"
+  no_log: true
+
+- name: Install cluster TLS files on recovery node
+  ansible.builtin.copy:
+    content: >-
+      {{ (pxc_recovery_tls_file_content.results
+          | selectattr('item', 'equalto', item)
+          | first).content | b64decode }}
+    dest: "{{ hostvars[pxc_recovery_node].pxc_data_path }}/{{ item }}"
+    mode: "{{ '0600' if item in pxc_tls_private_files else '0644' }}"
+  loop: "{{ pxc_tls_files }}"
+  delegate_to: "{{ pxc_recovery_node }}"
+  no_log: true
+
+- name: Permit ordinary rejoining after both healthy survivors were validated
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: "{{ pxc_offline_home }}/cluster-ready"
+    mode: '0644'
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Start once and observe startup and Galera synchronization within separate deadlines
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/files/wait-for-join.py
+      {{ pxc_start_timeout | int }} {{ pxc_sync_timeout | int }} {{ pxc_poll_interval | int }}
+      {{ hostvars[pxc_recovery_node].pxc_recovery_original_uuid | quote }}
+    executable: /usr/bin/python3
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_recovery_join_status
+  failed_when: false
+  delegate_to: "{{ pxc_recovery_node }}"
+  no_log: true
+
+- name: Report the expired phase to the local controller
+  ansible.builtin.copy:
+    dest: "{{ pxc_timeout_report }}"
+    content: "{{ 'startup' if pxc_recovery_join_status.rc == 124 else 'sync' }}"
+    mode: '0600'
+  delegate_to: localhost
+  environment: {}
+  when: pxc_timeout_report is defined and pxc_recovery_join_status.rc in [124, 125]
+
+- name: Require successful rejoin without interrupting any ongoing SST
+  ansible.builtin.assert:
+    that: pxc_recovery_join_status.rc == 0
+    fail_msg: >-
+      {{ {124: 'Startup timed out', 125: 'Galera sync timed out'}.get(pxc_recovery_join_status.rc, 'Rejoin failed') }}.
+      Inspect status; the service and any SST were not stopped.

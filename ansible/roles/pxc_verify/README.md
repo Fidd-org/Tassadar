@@ -5,14 +5,14 @@ recovery. It requires pxc-1, pxc-2, and pxc-3 to be installed and running.
 
 - Reads all nodes' wsrep status and requires size 3, Primary, Synced,
   connected ON, and ready ON.
-- Creates the `percona` database and `percona.example` table if absent.
-- Deletes existing rows in `percona.example` and writes one row from each node.
+- Requires one nonzero Galera UUID and matches the original UUID when supplied.
+- Creates `tassadar_health.replication_probe` if absent. Checks the table marker,
+  InnoDB engine, columns, indexes, absence of triggers and incoming foreign keys
+  before any test DML. Stops on an incompatible definition; never converts it.
+- Allocates a new UUID and writes one row from each node under this ID.
 - Reads from every node, retrying until all three expected rows are present,
   then asserts exact equality of the returned records.
 
-These tasks and their assertions were moved from `pxc_cluster` unchanged. The
-recovery role's duplicate health checks were replaced by these equivalent
-checks plus replication verification. No previous assertions were lost.
-
-This role writes to the database. Reserve `percona.example` for verification
-and do not run simultaneous checks against the same cluster.
+Cleanup attempts to delete only this UUID even if a write or read fails. An
+interrupted run can leave rows behind; later checks do not delete them. The old
+`percona.example` table is not read, modified or automatically migrated.

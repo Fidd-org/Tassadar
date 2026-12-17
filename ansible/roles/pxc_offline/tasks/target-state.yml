@@ -1,0 +1,19 @@
+---
+- name: Inspect whether the target container exists
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, container, exists, tassadar-pxc]
+  delegate_to: "{{ pxc_recovery_node }}"
+  changed_when: false
+  register: pxc_offline_target_exists
+  failed_when: pxc_offline_target_exists.rc not in [0, 1]
+
+- name: Read target running state without logging its environment
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, container, inspect, --format, "{{ '{{' }}.State.Running{{ '}}' }}", tassadar-pxc]
+  delegate_to: "{{ pxc_recovery_node }}"
+  changed_when: false
+  register: pxc_offline_target_running
+  when: pxc_offline_target_exists.rc == 0
+
+- name: Reject an unauthenticated running target before changes
+  ansible.builtin.import_tasks: target-auth-guard.yml

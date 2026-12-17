@@ -1,0 +1,20 @@
+---
+- name: Validate the pinned offline image and rootless confinement first
+  ansible.builtin.include_tasks: image.yml
+  vars:
+    pxc_container_cli: [/usr/bin/podman, --remote=false]
+    pxc_container_probe_args: ["--runtime={{ pxc_podman_runtime }}", '--userns=keep-id:uid=1001,gid=1001', --image-volume=ignore]
+    pxc_container_log_args: ['--mount=type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true']
+
+- name: Recheck after the long transfer before changing recovery configuration
+  ansible.builtin.include_tasks: recovery-check.yml
+  when: pxc_recovery_validated | default(false)
+
+- name: Prepare the node only if it still needs installation
+  ansible.builtin.include_tasks: configure.yml
+  when: not (pxc_offline_rejoined | default(false))
+
+- name: Do not authorize a later stop if preparation was skipped
+  ansible.builtin.set_fact:
+    pxc_recovery_needs_install: false
+  when: pxc_offline_rejoined | default(false)

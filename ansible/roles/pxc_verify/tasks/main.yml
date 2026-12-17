@@ -3,8 +3,11 @@
   ansible.builtin.command: >
     {{ pxc_mysql_client }} --user={{ pxc_root_user }}
     --batch --skip-column-names
-    --execute="SHOW STATUS WHERE Variable_name IN
-    ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment', 'wsrep_connected', 'wsrep_ready', 'wsrep_cluster_state_uuid');"
+    --execute="{{ pxc_offline_health_query | default(pxc_wsrep_query) }}"
+  vars:
+    pxc_wsrep_query: >-
+      SHOW STATUS WHERE Variable_name IN
+      ('wsrep_cluster_size', 'wsrep_cluster_status', 'wsrep_local_state_comment', 'wsrep_connected', 'wsrep_ready', 'wsrep_cluster_state_uuid');
   environment:
     MYSQL_PWD: "{{ pxc_root_password }}"
   loop: "{{ groups['pxc'] }}"
@@ -26,6 +29,9 @@
       - "'wsrep_local_state_comment\tSynced' in item.stdout_lines"
       - "'wsrep_connected\tON' in item.stdout_lines"
       - "'wsrep_ready\tON' in item.stdout_lines"
+      - >-
+        pxc_offline_health_query is not defined or
+        dict(item.stdout_lines | map('split', '\t')) | pxc_sql_healthy(3, pxc_cluster_name)
     fail_msg: "PXC node is not fully synced in a 3-node Primary cluster."
   loop: "{{ pxc_wsrep_health_status.results }}"
   run_once: true
@@ -54,102 +60,126 @@
       - >-
         (pxc_verified_cluster_uuids | first | first)
         != 'wsrep_cluster_state_uuid\t00000000-0000-0000-0000-000000000000'
+      - >-
+        pxc_expected_cluster_uuid is not defined or
+        (pxc_verified_cluster_uuids | first | first) == 'wsrep_cluster_state_uuid\t' ~ pxc_expected_cluster_uuid
     fail_msg: PXC nodes do not share one valid cluster identity.
   run_once: true
   no_log: true
   tags: [verify]
 
-- name: Create replication test database
-  ansible.builtin.command: >
-    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-    --execute="CREATE DATABASE IF NOT EXISTS percona;"
+- name: Check replication without resetting data from other runs
+  run_once: true
+  tags: [verify]
   environment:
     MYSQL_PWD: "{{ pxc_root_password }}"
-  changed_when: false
-  delegate_to: pxc-2
-  run_once: true
   no_log: true
-  tags:
-    - verify
+  vars:
+    pxc_probe_client: ["{{ pxc_mysql_client }}", "--user={{ pxc_root_user }}", --batch, --skip-column-names]
+  block:
+    - name: Create only the reserved InnoDB probe table and allocate a run ID
+      ansible.builtin.command:
+        argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+      vars:
+        pxc_probe_query: >-
+          CREATE DATABASE IF NOT EXISTS tassadar_health;
+          CREATE TABLE IF NOT EXISTS tassadar_health.replication_probe (
+            run_id CHAR(36) NOT NULL, node_name CHAR(5) NOT NULL,
+            PRIMARY KEY (run_id, node_name)
+          ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin COMMENT='tassadar:replication:v1';
+          SELECT UUID();
+      delegate_to: pxc-1
+      register: pxc_probe_id
+      changed_when: false
 
-- name: Create replication test table
-  ansible.builtin.command: >
-    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-    --execute="CREATE TABLE IF NOT EXISTS percona.example (
-    node_id INT PRIMARY KEY,
-    node_name VARCHAR(30)
-    );"
-  environment:
-    MYSQL_PWD: "{{ pxc_root_password }}"
-  changed_when: false
-  delegate_to: pxc-3
-  run_once: true
-  no_log: true
-  tags:
-    - verify
+    - name: Require a valid run ID and the three known writers
+      ansible.builtin.assert:
+        that:
+          - pxc_probe_id.stdout is match('^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+          - groups['pxc'] | sort == ['pxc-1', 'pxc-2', 'pxc-3']
 
-- name: Reset replication test rows
-  ansible.builtin.command: >
-    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-    --execute="DELETE FROM percona.example;"
-  environment:
-    MYSQL_PWD: "{{ pxc_root_password }}"
-  changed_when: false
-  delegate_to: pxc-1
-  run_once: true
-  no_log: true
-  tags:
-    - verify
+    - name: Inspect ownership, exact columns, primary key and side effects on every writer
+      ansible.builtin.command:
+        argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+      vars:
+        pxc_probe_query: >-
+          SELECT TABLE_COMMENT, ENGINE FROM information_schema.TABLES
+          WHERE TABLE_SCHEMA='tassadar_health' AND TABLE_NAME='replication_probe';
+          SELECT COLUMN_NAME, COLUMN_TYPE, COLLATION_NAME, IS_NULLABLE, EXTRA=''
+          FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA='tassadar_health' AND TABLE_NAME='replication_probe' ORDER BY ORDINAL_POSITION;
+          SELECT INDEX_NAME, COLUMN_NAME, SUB_PART IS NULL FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA='tassadar_health' AND TABLE_NAME='replication_probe' ORDER BY SEQ_IN_INDEX;
+          SELECT COUNT(*) FROM information_schema.TRIGGERS
+          WHERE EVENT_OBJECT_SCHEMA='tassadar_health' AND EVENT_OBJECT_TABLE='replication_probe';
+          SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE
+          WHERE REFERENCED_TABLE_SCHEMA='tassadar_health' AND REFERENCED_TABLE_NAME='replication_probe';
+      loop: "{{ groups['pxc'] }}"
+      delegate_to: "{{ item }}"
+      register: pxc_probe_metadata
+      changed_when: false
 
-- name: Insert one replication test row on each PXC node
-  ansible.builtin.command: >
-    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-    --execute="INSERT INTO percona.example (node_id, node_name)
-    VALUES ({{ pxc_writer_index + 1 }}, '{{ pxc_writer }}')
-    ON DUPLICATE KEY UPDATE node_name = VALUES(node_name);"
-  environment:
-    MYSQL_PWD: "{{ pxc_root_password }}"
-  loop: "{{ groups['pxc'] | sort }}"
-  loop_control:
-    loop_var: pxc_writer
-    index_var: pxc_writer_index
-  changed_when: false
-  delegate_to: "{{ pxc_writer }}"
-  run_once: true
-  no_log: true
-  tags:
-    - verify
+    - name: Refuse foreign or incompatible tables before writing or scheduling cleanup
+      ansible.builtin.assert:
+        that:
+          - item == expected
+        fail_msg: Unexpected tassadar_health.replication_probe definition; no test rows written or removed.
+      vars:
+        expected:
+          - "tassadar:replication:v1\tInnoDB"
+          - "run_id\tchar(36)\tascii_bin\tNO\t1"
+          - "node_name\tchar(5)\tascii_bin\tNO\t1"
+          - "PRIMARY\trun_id\t1"
+          - "PRIMARY\tnode_name\t1"
+          - "0"
+          - "0"
+      loop: "{{ pxc_probe_metadata.results | map(attribute='stdout_lines') | list }}"
+      no_log: false
+      loop_control:
+        label: replication_probe
 
-- name: Read all replication test rows from each PXC node
-  ansible.builtin.command: >
-    {{ pxc_mysql_client }} --user={{ pxc_root_user }}
-    --batch --skip-column-names
-    --execute="SELECT node_id, node_name FROM percona.example ORDER BY node_id;"
-  environment:
-    MYSQL_PWD: "{{ pxc_root_password }}"
-  loop: "{{ groups['pxc'] | sort }}"
-  loop_control:
-    loop_var: pxc_reader
-  register: pxc_replication_test_reads
-  changed_when: false
-  until:
-    - pxc_replication_test_reads.stdout_lines == ['1\tpxc-1', '2\tpxc-2', '3\tpxc-3']
-  retries: 15
-  delay: 2
-  delegate_to: "{{ pxc_reader }}"
-  run_once: true
-  no_log: true
-  tags:
-    - verify
+    - name: Refuse a reused probe ID before arming cleanup
+      ansible.builtin.command:
+        argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+      vars:
+        pxc_probe_query: "SELECT COUNT(*) FROM tassadar_health.replication_probe WHERE run_id='{{ pxc_probe_id.stdout }}';"
+      delegate_to: pxc-1
+      register: pxc_probe_existing
+      changed_when: false
+      failed_when: pxc_probe_existing.rc != 0 or pxc_probe_existing.stdout != '0'
 
-- name: Verify all writes replicated to every PXC node
-  ansible.builtin.assert:
-    that:
-      - item.stdout_lines == ['1\tpxc-1', '2\tpxc-2', '3\tpxc-3']
-    fail_msg: "Replication test failed on {{ item.pxc_reader }}."
-  loop: "{{ pxc_replication_test_reads.results }}"
-  loop_control:
-    label: "{{ item.pxc_reader }}"
-  run_once: true
-  tags:
-    - verify
+    - name: Write and verify only this run
+      block:
+        - name: Insert one distinct row through each writer
+          ansible.builtin.command:
+            argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+          vars:
+            pxc_probe_query: >-
+              INSERT INTO tassadar_health.replication_probe (run_id, node_name)
+              VALUES ('{{ pxc_probe_id.stdout }}', '{{ item }}');
+          loop: "{{ groups['pxc'] | sort }}"
+          delegate_to: "{{ item }}"
+          changed_when: false
+
+        - name: Require all three writes on each reader
+          ansible.builtin.command:
+            argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+          vars:
+            pxc_probe_query: >-
+              SELECT node_name FROM tassadar_health.replication_probe
+              WHERE run_id='{{ pxc_probe_id.stdout }}' ORDER BY node_name;
+          loop: "{{ groups['pxc'] | sort }}"
+          delegate_to: "{{ item }}"
+          register: pxc_probe_reads
+          changed_when: false
+          until: pxc_probe_reads.rc == 0 and pxc_probe_reads.stdout_lines == ['pxc-1', 'pxc-2', 'pxc-3']
+          retries: 15
+          delay: 2
+      always:
+        - name: Remove only this run's rows, including after a partial failure
+          ansible.builtin.command:
+            argv: "{{ pxc_probe_client + ['--execute=' ~ pxc_probe_query] }}"
+          vars:
+            pxc_probe_query: "DELETE FROM tassadar_health.replication_probe WHERE run_id='{{ pxc_probe_id.stdout }}';"
+          delegate_to: pxc-1
+          changed_when: false

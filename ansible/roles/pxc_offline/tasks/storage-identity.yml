@@ -1,0 +1,14 @@
+---
+- name: Require the explicitly expected data filesystem for a prepared replacement
+  ansible.builtin.assert:
+    that:
+      - pxc_offline_storage.identity.filesystem_uuid | lower == pxc_data_uuid | lower
+    fail_msg: The prepared data filesystem UUID differs from inventory; no storage or services changed.
+  when: pxc_data_uuid is defined
+
+
+- name: Require the same target disk confirmed during automatic recovery
+  ansible.builtin.assert:
+    that: pxc_offline_storage.identity.filesystem_uuid | lower == pxc_auto_target_uuid | lower
+    fail_msg: The confirmed target filesystem changed. Automatic recovery refused.
+  when: pxc_auto_target_uuid is defined and inventory_hostname == pxc_recovery_node

@@ -1,0 +1,10 @@
+---
+- name: Refuse changing a running target whose database cannot be authenticated
+  ansible.builtin.assert:
+    that:
+      - >-
+        pxc_offline_target_exists.rc == 1 or
+        pxc_offline_target_running.stdout | default('') | trim == 'false' or
+        (not (pxc_require_stopped | default(false)) and pxc_offline_target_status.rc | default(1) == 0)
+    fail_msg: The target is not confirmed stopped or failed SQL authentication; inspect the container before continuing.
+  no_log: true

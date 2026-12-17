@@ -1,0 +1,182 @@
+---
+- name: Require exactly three PXC nodes
+  ansible.builtin.assert:
+    that:
+      - groups['pxc'] | length == 3
+      - "'pxc-1' in groups['pxc']"
+      - "'pxc-2' in groups['pxc']"
+      - "'pxc-3' in groups['pxc']"
+    fail_msg: "PXC cluster role expects pxc-1, pxc-2, and pxc-3 in the pxc inventory group."
+  run_once: true
+  tags:
+    - cluster
+    - verify
+
+- name: Require a fresh deployment decision before bootstrap
+  ansible.builtin.assert:
+    that:
+      - pxc_deployment_mode | default('') == 'fresh'
+    fail_msg: Run the complete deployment preflight; bootstrap is allowed only for three new empty nodes.
+  run_once: true
+  tags: [cluster]
+
+- name: Bootstrap one empty node with a volatile credential
+  run_once: true
+  delegate_to: pxc-1
+  tags: [cluster]
+  block:
+    - name: Write the protected one-use root initialization statement
+      ansible.builtin.copy:
+        content: "ALTER USER 'root'@'localhost' IDENTIFIED BY '{{ pxc_root_password }}';\n"
+        dest: "{{ pxc_offline_runtime_dir }}/credentials/init.sql"
+        mode: '0400'
+      no_log: true
+      diff: false
+
+    - name: Authorize only this explicit fresh bootstrap invocation
+      ansible.builtin.copy:
+        content: "fresh deployment\n"
+        dest: "{{ pxc_offline_runtime_dir }}/credentials/bootstrap-authorized"
+        mode: '0600'
+
+    - name: Start the bootstrap container without enabling it at boot
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ pxc_bootstrap_service }}"
+        state: started
+
+    - name: Wait for the initialized bootstrap node
+      ansible.builtin.command:
+        argv:
+          - "{{ pxc_mysql_client }}"
+          - "--user={{ pxc_root_user }}"
+          - --batch
+          - --skip-column-names
+          - >-
+            --execute=SHOW STATUS WHERE Variable_name IN
+            ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_connected','wsrep_ready');
+      environment:
+        MYSQL_PWD: "{{ pxc_root_password }}"
+      register: pxc_bootstrap_wsrep_status
+      changed_when: false
+      until:
+        - pxc_bootstrap_wsrep_status.rc == 0
+        - "'wsrep_cluster_size\t1' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_cluster_status\tPrimary' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_local_state_comment\tSynced' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_connected\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
+        - "'wsrep_ready\tON' in pxc_bootstrap_wsrep_status.stdout_lines"
+      retries: 180
+      delay: 5
+      no_log: true
+  rescue:
+    - name: Stop an incomplete bootstrap before removing its credential
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ pxc_bootstrap_service }}"
+        state: stopped
+
+    - name: Require diagnosis after interrupted initialization
+      ansible.builtin.fail:
+        msg: Initial bootstrap failed. Inspect the node; existing data will not be initialized again.
+  always:
+    - name: Remove the volatile root credential and bootstrap authorization
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: ["{{ pxc_offline_runtime_dir }}/credentials/init.sql", "{{ pxc_offline_runtime_dir }}/credentials/bootstrap-authorized"]
+      no_log: true
+
+- name: Read PXC TLS file content
+  ansible.builtin.slurp:
+    src: "{{ hostvars['pxc-1'].pxc_data_path }}/{{ item }}"
+  loop: "{{ pxc_tls_files }}"
+  register: pxc_tls_file_content
+  delegate_to: pxc-1
+  run_once: true
+  no_log: true
+  tags:
+    - cluster
+
+- name: Join remaining PXC nodes
+  ansible.builtin.include_tasks: join.yml
+  loop: "{{ groups['pxc'] | reject('equalto', 'pxc-1') | sort }}"
+  loop_control:
+    loop_var: pxc_joiner
+  run_once: true
+  tags:
+    - cluster
+
+- name: Recheck both survivors before stopping the bootstrap instance
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - "--user={{ pxc_root_user }}"
+      - --batch
+      - --skip-column-names
+      - >-
+        --execute=SHOW STATUS WHERE Variable_name IN
+        ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_connected','wsrep_ready');
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_handover_survivor
+  changed_when: false
+  until:
+    - pxc_handover_survivor.rc == 0
+    - "'wsrep_cluster_size\t3' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_cluster_status\tPrimary' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_local_state_comment\tSynced' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_connected\tON' in pxc_handover_survivor.stdout_lines"
+    - "'wsrep_ready\tON' in pxc_handover_survivor.stdout_lines"
+  retries: 36
+  delay: 5
+  loop: "{{ groups['pxc'] | reject('equalto', 'pxc-1') | sort }}"
+  delegate_to: "{{ item }}"
+  run_once: true
+  no_log: true
+  tags: [cluster]
+
+- name: Authorize ordinary join/restart on the initial node after both replicas are synced
+  ansible.builtin.copy:
+    content: "join only\n"
+    dest: "{{ pxc_offline_home }}/cluster-ready"
+    mode: '0644'
+  delegate_to: pxc-1
+  run_once: true
+  tags: [cluster]
+
+- name: Switch the initial node from bootstrap to its ordinary restart unit
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ pxc_service }}"
+    state: started
+  delegate_to: pxc-1
+  run_once: true
+  tags: [cluster]
+
+- name: Wait for the initial node to rejoin after the unit handover
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - "--user={{ pxc_root_user }}"
+      - --batch
+      - --skip-column-names
+      - >-
+        --execute=SHOW STATUS WHERE Variable_name IN
+        ('wsrep_cluster_size','wsrep_cluster_status','wsrep_local_state_comment','wsrep_ready');
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  register: pxc_handover_status
+  changed_when: false
+  until:
+    - pxc_handover_status.rc == 0
+    - "'wsrep_cluster_size\t3' in pxc_handover_status.stdout_lines"
+    - "'wsrep_cluster_status\tPrimary' in pxc_handover_status.stdout_lines"
+    - "'wsrep_local_state_comment\tSynced' in pxc_handover_status.stdout_lines"
+    - "'wsrep_ready\tON' in pxc_handover_status.stdout_lines"
+  retries: 180
+  delay: 5
+  delegate_to: pxc-1
+  run_once: true
+  no_log: true
+  tags: [cluster]

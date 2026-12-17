@@ -1,0 +1,65 @@
+---
+- name: Verify the full pinned OCI bundle on the controller before transfer
+  ansible.builtin.command:
+    argv: [python3, "{{ role_path }}/../../offline/bundle.py", verify, "{{ pxc_offline_archive | dirname }}"]
+  delegate_to: localhost
+  connection: local
+  changed_when: false
+  register: pxc_offline_bundle_check
+
+- name: Require the supplied identity to match the verified bundle
+  ansible.builtin.assert:
+    that:
+      - pxc_offline_archive | basename == 'pxc.oci.tar'
+      - (pxc_offline_bundle_check.stdout | from_json).image == pxc_container_image
+      - (pxc_offline_bundle_check.stdout | from_json).image_id == pxc_offline_image_id
+      - (pxc_offline_bundle_check.stdout | from_json).archive_sha256 == pxc_offline_archive_sha256
+
+- name: Create a private per-user image cache
+  ansible.builtin.file:
+    path: "{{ ansible_facts.user_dir }}/.cache/tassadar-pxc"
+    state: directory
+    mode: '0700'
+
+- name: Transfer the OCI archive through agent-authenticated SSH
+  ansible.builtin.copy:
+    src: "{{ pxc_offline_archive }}"
+    dest: "{{ ansible_facts.user_dir }}/.cache/tassadar-pxc/pxc.oci.tar"
+    mode: '0600'
+
+- name: Compute the transferred archive checksum
+  ansible.builtin.stat:
+    path: "{{ ansible_facts.user_dir }}/.cache/tassadar-pxc/pxc.oci.tar"
+    checksum_algorithm: sha256
+    get_mime: false
+  register: pxc_offline_transferred
+
+- name: Reject incomplete or modified image transfers
+  ansible.builtin.assert:
+    that:
+      - pxc_offline_transferred.stat.checksum == pxc_offline_archive_sha256
+
+- name: Check the exact immutable image ID in rootless storage
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, image, exists, "{{ pxc_offline_image_id }}"]
+  changed_when: false
+  register: pxc_offline_image_exists
+  failed_when: pxc_offline_image_exists.rc not in [0, 1]
+
+- name: Load the local OCI archive without registry access
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, load, --input, "{{ ansible_facts.user_dir }}/.cache/tassadar-pxc/pxc.oci.tar"]
+  when: pxc_offline_image_exists.rc == 1
+
+- name: Read only local image metadata without publishing environment values
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, image, inspect, "{{ pxc_offline_image_id }}"]
+  register: pxc_offline_loaded_image
+  changed_when: false
+  no_log: true
+
+- name: Validate normalized local image identity without relaxing the pinned hash
+  ansible.builtin.import_tasks: image-guard.yml
+
+- name: Probe the actual rootless confinement before touching database data
+  ansible.builtin.include_tasks: probes.yml

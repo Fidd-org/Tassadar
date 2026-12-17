@@ -1,0 +1,63 @@
+---
+- name: Prepare only the validated separate-disk directory
+  ansible.builtin.include_tasks: prepare-storage.yml
+
+- name: Create private per-user configuration and Quadlet directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0700'
+  loop:
+    - "{{ pxc_offline_home }}"
+    - "{{ pxc_offline_units }}"
+    - "{{ pxc_offline_runtime_dir }}/credentials"
+    - "{{ pxc_offline_runtime_dir }}/socket"
+
+- name: Install the shared guarded container entrypoint without the vendor password tracing
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../pxc_container/files/pxc-start.sh"
+    dest: "{{ pxc_offline_home }}/start"
+    mode: '0500'
+
+- name: Install the read-only storage identity guard
+  ansible.builtin.copy:
+    src: storage.py
+    dest: "{{ pxc_offline_home }}/storage-check"
+    mode: '0500'
+
+- name: Render database configuration without credentials
+  ansible.builtin.template:
+    src: "{{ role_path }}/../pxc_container/templates/my.cnf.j2"
+    dest: "{{ pxc_offline_home }}/my.cnf"
+    mode: '0600'
+
+- name: Render the password-free SQL transport
+  ansible.builtin.template:
+    src: mysql.sh.j2
+    dest: "{{ pxc_mysql_client }}"
+    mode: '0500'
+  vars:
+    pxc_container_cli: [/usr/bin/timeout, --signal=TERM, --kill-after=5, '30', /usr/bin/podman, --remote=false]
+
+- name: Persist the validated separate-disk identity
+  ansible.builtin.include_tasks: persist-storage.yml
+
+- name: Record the reviewed image identity without credentials
+  ansible.builtin.copy:
+    content: "{{ {'image': pxc_container_image, 'image_id': pxc_offline_image_id} | to_json }}\n"
+    dest: "{{ pxc_offline_home }}/identity.json"
+    mode: '0600'
+
+- name: Write separate rootless bootstrap and normal Quadlet units
+  ansible.builtin.template:
+    src: pxc.container.j2
+    dest: "{{ pxc_offline_units }}/{{ 'pxc-bootstrap' if item else 'pxc' }}.container"
+    mode: '0600'
+  vars:
+    pxc_offline_bootstrap: "{{ item }}"
+  loop: [false, true]
+
+- name: Generate user units without starting or restarting PXC
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true

@@ -1,0 +1,48 @@
+---
+- name: Validate the complete rootless invocation before any probes
+  ansible.builtin.import_tasks: invocation.yml
+  tags: [always]
+
+- name: Inspect prerequisites and reject host-wide database definitions
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/host-check.py {{ pxc_offline_runtime }}"
+    executable: /usr/bin/python3
+  register: pxc_offline_host_check
+  changed_when: false
+
+- name: Select the available rootless runtime and SQL transport
+  ansible.builtin.set_fact:
+    pxc_podman_runtime: "{{ (pxc_offline_host_check.stdout | trim | from_json).runtime }}"
+    pxc_mysql_client: "{{ pxc_offline_home }}/mysql"
+
+- name: Verify the user systemd bus is available
+  ansible.builtin.command:
+    argv: [systemctl, --user, show-environment]
+  changed_when: false
+  no_log: true
+
+- name: Verify rootless Podman without contacting a registry
+  ansible.builtin.command:
+    argv: [/usr/bin/podman, --remote=false, info, --format, json]
+  register: pxc_offline_podman_info
+  changed_when: false
+  no_log: true
+
+- name: Require a rootless engine, cgroup v2 and Quadlet-capable Podman
+  ansible.builtin.assert:
+    that:
+      - (pxc_offline_podman_info.stdout | from_json).host.security.rootless | bool
+      - (pxc_offline_podman_info.stdout | from_json).host.cgroupVersion == 'v2'
+      - (pxc_offline_podman_info.stdout | from_json).version.Version is version('4.9.0', '>=')
+    fail_msg: Rootless Podman 4.9+, cgroup v2 and the user systemd manager are required. No sudo fallback or package download is attempted.
+  no_log: true
+
+- name: Inspect the separate data disk
+  ansible.builtin.include_tasks: storage.yml
+
+- name: Require the same service home for delegated cluster operations
+  ansible.builtin.assert:
+    that:
+      - groups['pxc'] | map('extract', hostvars, 'ansible_facts') | map(attribute='user_dir') | unique | list | length == 1
+    fail_msg: Use the same non-root service user and home directory on every node.
+  run_once: true

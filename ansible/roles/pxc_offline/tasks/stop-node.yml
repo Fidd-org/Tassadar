@@ -1,0 +1,94 @@
+---
+- name: Require explicit authorization to stop exactly one inventory node
+  ansible.builtin.assert:
+    that:
+      - pxc_stop_allowed | default(false) | bool
+      - pxc_recovery_node | default('') in groups['pxc']
+    fail_msg: Select --node and explicitly pass --allow-stop. This operation never deletes data or VM resources.
+
+- name: Validate the two nodes that will remain running
+  ansible.builtin.include_tasks: membership.yml
+  vars:
+    pxc_offline_allowed_sizes: ['2', '3']
+
+- name: Remember the cluster history before maintenance
+  ansible.builtin.set_fact:
+    pxc_expected_cluster_uuid: "{{ pxc_offline_survivors[0].wsrep_cluster_state_uuid }}"
+
+- name: Probe target identity before stopping it
+  ansible.builtin.command:
+    argv:
+      - "{{ pxc_mysql_client }}"
+      - --user=root
+      - --batch
+      - --skip-column-names
+      - "--execute=SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_cluster_status','wsrep_cluster_state_uuid');"
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  delegate_to: "{{ pxc_recovery_node }}"
+  changed_when: false
+  failed_when: false
+  register: pxc_offline_stop_target
+  no_log: true
+
+- name: Require reliable target authentication or an actually stopped container
+  ansible.builtin.include_tasks: target-state.yml
+  vars:
+    pxc_offline_target_status: "{{ pxc_offline_stop_target }}"
+
+- name: Refuse to stop a separate Primary component
+  ansible.builtin.assert:
+    that:
+      - >-
+        pxc_offline_stop_target.rc != 0 or
+        ('wsrep_cluster_status\tPrimary' not in pxc_offline_stop_target.stdout_lines) or
+        (pxc_offline_survivors[0].wsrep_cluster_size == '3' and
+         ('wsrep_cluster_state_uuid\t' ~ pxc_offline_survivors[0].wsrep_cluster_state_uuid) in pxc_offline_stop_target.stdout_lines)
+    fail_msg: The target belongs to another Primary component; stop refused.
+  no_log: true
+
+- name: Prevent automatic rejoin before stopping either unit
+  ansible.builtin.file:
+    path: "{{ pxc_offline_home }}/cluster-ready"
+    state: absent
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Stop only the selected user's normal and bootstrap units
+  ansible.builtin.systemd_service:
+    scope: user
+    name: "{{ item }}"
+    state: stopped
+  loop: [pxc-bootstrap.service, pxc.service]
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Confirm both user units are inactive
+  ansible.builtin.command:
+    argv: [systemctl, --user, is-active, "{{ item }}"]
+  loop: [pxc-bootstrap.service, pxc.service]
+  register: pxc_stopped_unit
+  changed_when: false
+  failed_when: pxc_stopped_unit.rc != 3 or pxc_stopped_unit.stdout | trim != 'inactive'
+  delegate_to: "{{ pxc_recovery_node }}"
+
+- name: Confirm no running target container remains
+  ansible.builtin.include_tasks: target-state.yml
+  vars:
+    pxc_require_stopped: true
+
+- name: Wait for the remaining membership to converge to two
+  ansible.builtin.command:
+    argv: ["{{ pxc_mysql_client }}", --user=root, --batch, --skip-column-names, "--execute=SHOW GLOBAL STATUS LIKE 'wsrep_cluster_size';"]
+  environment:
+    MYSQL_PWD: "{{ pxc_root_password }}"
+  delegate_to: "{{ groups['pxc'] | difference([pxc_recovery_node]) | sort | first }}"
+  register: pxc_offline_after_stop
+  changed_when: false
+  until: pxc_offline_after_stop.stdout | trim == 'wsrep_cluster_size\t2'
+  retries: 30
+  delay: 2
+  no_log: true
+
+- name: Verify both survivors still form one healthy Primary component
+  ansible.builtin.include_tasks: membership.yml
+  vars:
+    pxc_offline_allowed_sizes: ['2']
