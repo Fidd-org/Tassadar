@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +82,44 @@ class AutoTests(unittest.TestCase):
             controller.command([*args, str(self.inv), "--known-hosts", str(self.keys),
                                 "--state-dir", str(self.root / "state")])
         return result.exception.code
+
+    def test_status_groups_matching_details_and_aligns_three_nodes(self):
+        self.status.return_value = reports(None)
+        self.assertEqual(self.local(["status", "--with-sql"]), 0)
+        text = sys.stdout.getvalue()
+        self.assertEqual(text.count(UUID), 1)
+        self.assertEqual(text.count("/var/lib/mysql/"), 1)
+        rows = [line for line in text.splitlines() if "Synced" in line]
+        self.assertEqual([row.split()[0] for row in rows], ["pxc-1", "pxc-2", "pxc-3"])
+        self.assertEqual(len({row.index("Synced") for row in rows}), 1)
+
+    def test_status_labels_inconsistent_identity_and_partial_results(self):
+        nodes = reports(None)
+        nodes["pxc-2"]["sql"]["wsrep_cluster_state_uuid"] = DISK
+        nodes["pxc-3"] = {"ssh": "unreachable"}
+        self.status.return_value = nodes
+        self.assertEqual(self.local(["status", "--with-sql"]), 0)
+        text = sys.stdout.getvalue()
+        self.assertIn("UUID · pxc-1  " + UUID, text)
+        self.assertIn("UUID · pxc-2  " + DISK, text)
+        self.assertIn("нет связи", text)
+
+    def test_status_without_sql_omits_empty_galera_columns(self):
+        self.status.return_value = {"pxc-1": {"ssh": "reachable", "sql": {"state": "not_requested"}}}
+        with patch.dict(os.environ, {"PXC_ROOT_PASSWORD": ""}):
+            self.assertEqual(self.local(["status"]), 0)
+        text = sys.stdout.getvalue()
+        self.assertIn("не проверялись", text)
+        self.assertNotIn("Синхронизация", text)
+        self.assertNotIn("unknown", text)
+
+    def test_requested_sql_cannot_silently_disappear_from_status(self):
+        nodes = reports(None)
+        nodes["pxc-2"]["sql"] = {"state": "not_requested"}
+        self.status.return_value = nodes
+        self.assertEqual(self.local(["status", "--with-sql", "--json"]), 1)
+        self.assertIn("pxc-2", sys.stderr.getvalue())
+        self.assertEqual(json.loads(sys.stdout.getvalue())["nodes"]["pxc-2"]["sql"]["state"], "not_requested")
 
     def test_failed_attempt_persisted_before_play_and_blocked_after_restart(self):
         def fail(*args):
@@ -240,6 +279,22 @@ with ClusterState(Path(sys.argv[1]), "main") as state:
         self.assertEqual(self.run_auto(reports()), 3)
         self.play.assert_not_called()
         self.reply.assert_not_called()
+
+        text = sys.stdout.getvalue()
+        self.assertIn("пункты 11 и 12", text)
+        self.assertIn("Для возврата pxc-2 выберите пункт 8", text)
+
+    def test_status_maintenance_deadline_is_local_and_human_readable(self):
+        with controller.ClusterState(self.root / "state", "main") as state:
+            state.begin_maintenance("pxc-2", 60)
+            state.finish_maintenance_step("pxc-2", "stopped")
+            deadline = state.maintenance()["until"]
+        self.status.return_value = reports()
+        self.assertEqual(self.local(["status"]), 0)
+        text = sys.stdout.getvalue()
+        self.assertIn("pxc-2 · плановая остановка", text)
+        self.assertIn(time.strftime("%d.%m.%Y %H:%M:%S %z", time.localtime(deadline)), text)
+        self.assertNotIn(str(deadline), text)
 
     def test_transition_observation_only(self):
         data = reports()

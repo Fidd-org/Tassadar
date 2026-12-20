@@ -195,12 +195,15 @@ def command(argv, selected=None):
         if not shutil.which(binary):
             parser.error("Install controller prerequisite: " + binary)
     try:
-        if not args.inventory.is_file() or not args.known_hosts.is_file():
-            raise OperatorError("Missing inventory or known_hosts. Check the paths with pxc.sh configure.")
+        missing = [str(path) for path in (args.inventory, args.known_hosts) if not path.is_file()]
+        if missing:
+            raise OperatorError("Не найдены файлы:\n  " + "\n  ".join(missing) +
+                                "\nСоздайте их по инструкции в ansible/offline/README.md (шаг 3) "
+                                "или укажите пути в настройках (пункт 1).")
         inventory = args.inventory.resolve(strict=True)
         known_hosts = args.known_hosts.resolve(strict=True)
-        if not inventory.is_file() or not known_hosts.is_file() or known_hosts.stat().st_size == 0:
-            raise OperatorError("Provide regular inventory and independently verified known_hosts files")
+        if known_hosts.stat().st_size == 0:
+            raise OperatorError(f"Файл {known_hosts} пуст. Добавьте проверенные SSH-ключи серверов.")
         agent_path = os.environ.get("SSH_AUTH_SOCK", "")
         if not agent_path or not stat.S_ISSOCK(Path(agent_path).stat().st_mode):
             raise OperatorError("Connect the PKCS11 token to a local ssh-agent first (SSH_AUTH_SOCK missing)")
@@ -249,7 +252,7 @@ def command(argv, selected=None):
             previous = state.read("replacement.json")
             maintenance = state.maintenance(persist=not args.dry_run)
             if maintenance and maintenance["phase"] == "maintenance_expired":
-                print("Maintenance expired on " + maintenance["node"] + "; explicit recovery still required.", file=sys.stderr)
+                print(f"Срок обслуживания {maintenance['node']} истёк. Для возврата используйте пункт 8 (recover).", file=sys.stderr)
             if previous and previous.get("state") == "pending" and args.operation not in {"status", "diagnose", "recover-auto", "check", "verify", "replace-node"}:
                 raise OperatorError("A replacement is incomplete; inspect status and resume replace-node")
             if args.operation == "replace-node" and args.resume:
@@ -263,9 +266,11 @@ def command(argv, selected=None):
             if needs_password and not env.get("PXC_ROOT_PASSWORD"):
                 if not sys.stdin.isatty():
                     raise OperatorError("Set PXC_ROOT_PASSWORD through a protected environment for noninteractive runs")
-                password = getpass.getpass("Current PXC root password (new password for fresh deploy): ")
+                prompt = ("Пароль root MySQL (для нового кластера задайте новый пароль): "
+                          if args.operation == "deploy" else "Текущий пароль root MySQL: ")
+                password = getpass.getpass(prompt)
                 if args.operation == "deploy":
-                    confirmation = getpass.getpass("Confirm PXC root password: ")
+                    confirmation = getpass.getpass("Повторите пароль root MySQL: ")
                     if password != confirmation:
                         raise OperatorError("Passwords do not match; no Ansible playbook started")
                 if not password:
@@ -301,25 +306,17 @@ def command(argv, selected=None):
                             if args.dry_run:
                                 menu.print_plan(diagnosis)
                         raise SystemExit(0 if diagnosis["decision"] == "healthy" else 3)
+                    sql_requested = bool(env.get("PXC_ROOT_PASSWORD"))
+                    skipped_sql = [name for name, report in reports.items()
+                                   if sql_requested and report.get("sql", {}).get("state") == "not_requested"]
                     if args.json:
                         print(json.dumps(snapshot, indent=2))
                     else:
-                        if maintenance:
-                            print(f"Maintenance: {maintenance['node']} phase={maintenance['phase']} until={maintenance['until']}")
-                        if progress:
-                            print("Last replacement: " + str(progress["node"]) + " state=" + str(progress["state"]) + " phase=" + str(progress["phase"]))
-                        for name, report in sorted(reports.items()):
-                            sql = report.get("sql", {})
-                            print(name + ": SSH=" + report.get("ssh", "unknown") +
-                                  " unit=" + report.get("units", {}).get("pxc.service", "unknown") +
-                                  " SQL=" + sql.get("state", "unknown") +
-                                  " cluster=" + sql.get("wsrep_cluster_status", "unknown") +
-                                  " name=" + sql.get("wsrep_cluster_name", "unknown") +
-                                  " datadir=" + sql.get("datadir", "unknown") +
-                                  " size=" + sql.get("wsrep_cluster_size", "unknown") +
-                                  " sync=" + sql.get("wsrep_local_state_comment", "unknown") +
-                                  " UUID=" + sql.get("wsrep_cluster_state_uuid", "unknown") +
-                                  " disk=" + report.get("storage", {}).get("state", "unknown"))
+                        menu.print_status(snapshot, sql_requested)
+                    if skipped_sql:
+                        raise OperatorError("Запрошенная проверка SQL пропущена на нодах: " +
+                                            ", ".join(sorted(skipped_sql)) +
+                                            ". Проверьте передачу PXC_ROOT_PASSWORD в Ansible.")
                     raise SystemExit(0)
                 raise SystemExit(operate(args, state, runner, inventory, known_hosts, temp_path, maintenance))
     except (OperatorError, ReplacementError, incidents.IncidentError) as error:

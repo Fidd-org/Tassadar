@@ -1,10 +1,13 @@
 """Interactive front end for the same operations as the offline command line."""
 from collections import deque
+from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from textwrap import fill
 
 import incidents
 from local_state import ClusterState, atomic_write, owned_file
@@ -43,7 +46,21 @@ def profile():
 
 
 def confirm(message):
-    return input(message + " [y/N] ").strip().lower() in {"y", "yes", "д", "да"}
+    while True:
+        answer = input(message + "\n[y/N · да/нет, Enter = нет] ").strip().lower()
+        if answer in {"y", "yes", "д", "да"}:
+            return True
+        if answer in {"", "n", "no", "н", "нет"}:
+            return False
+        print("Введите «да» или «нет» (y/yes/д/да или n/no/н/нет).")
+
+
+def request_sql_status():
+    if os.environ.get("PXC_ROOT_PASSWORD"):
+        print("Для проверки SQL использую пароль из окружения.")
+        return True
+    print("Состояние серверов проверяется всегда. Для SQL нужен пароль root MySQL.")
+    return confirm("Дополнительно проверить MySQL и Galera?")
 
 
 def configure(current):
@@ -78,7 +95,7 @@ def print_incident(record):
     if record["last_result"] == "auto_completed":
         print("Для проверки стабильности повторите diagnose через 5 минут.")
     else:
-        print("Проверьте ноду и убедитесь, что recovery и SST завершены. Затем используйте close-incident.")
+        print("Проверьте ноду и убедитесь, что recovery и SST завершены. Для снятия блокировки выберите пункт 13 или выполните ./pxc.sh close-incident.")
 
 
 def close_incident(cluster_id, state_dir):
@@ -89,12 +106,12 @@ def close_incident(cluster_id, state_dir):
             return 0
         print("Кластер:", cluster_id, "UUID:", record["cluster_uuid"])
         print_incident(record)
-        print("Закрытие разрешит новую попытку. Убедитесь, что предыдущая операция завершена.")
-        if input("Введите ID инцидента для закрытия или Enter для отмены: ").strip() != record["id"]:
-            print("Инцидент остаётся открытым.")
+        print("Вы разрешаете новую попытку recover-auto. Убедитесь, что предыдущая операция и синхронизация завершены.")
+        if input("Введите ID инцидента, чтобы снять блокировку, или нажмите Enter для отмены: ").strip() != record["id"]:
+            print("Блокировка остаётся в силе.")
             return 3
         incidents.close(state, record["id"], "operator_closed")
-        print("Инцидент закрыт. Восстановление не запускалось.")
+        print("Блокировка снята. Восстановление не запускалось.")
         return 0
 
 
@@ -112,44 +129,104 @@ def history(cluster_id, state_dir):
                 print(event["time"], event["node"], event["phase"], event["operation"])
 
 
+# Each item has a short hint for the menu and details shown before any prompt.
+OPTIONS = {
+    "1": ("Настройки", "Пути к файлам и ID кластера",
+          "Укажите inventory, known_hosts, комплект PXC и при необходимости публичный ключ. "
+          "Профиль сохранится локально после подтверждения. Пароли в него не входят."),
+    "2": ("Подготовить Ansible и PXC", "Установить Ansible, подготовить образ",
+          "На исходной системе скрипт установит Ansible в .venv и проверит архив PXC. "
+          "Если архива нет, скачает образ через skopeo. На серверах ничего не изменится."),
+    "3": ("Проверить серверы", "SSH, Debian, Podman, systemd и диски",
+          "На всех трёх серверах проверяются доступ по SSH, Debian 13, rootless Podman, "
+          "cgroup v2, пользовательский systemd и каталог данных на отдельном диске. "
+          "MySQL для этой проверки не нужен."),
+    "4": ("Развернуть кластер", "Установить PXC или проверить кластер",
+          "На трёх пустых нодах Ansible загрузит образ, запустит первую ноду и присоединит остальные. "
+          "Для здорового кластера выполнит только проверки, включая тестовую запись и чтение. "
+          "При частичной установке остановится."),
+    "5": ("Состояние кластера", "Серверы и, по выбору, MySQL и Galera",
+          "В таблице серверов видны SSH, сервис PXC, контейнер и диск. "
+          "Проверка SQL добавляет размер кластера, Primary, синхронизацию и UUID. "
+          "Записей в БД не будет."),
+    "6": ("Проверить репликацию", "Запись и чтение на трёх активных нодах",
+          "Нужны все три активные ноды. Сначала проверяются общий UUID и состояние Primary/Synced. Затем каждая нода "
+          "запишет одну строку в tassadar_health.replication_probe. Все три ноды должны "
+          "прочитать все строки. В конце скрипт попытается удалить записи этого запуска."),
+    "7": ("Остановить ноду", "Плановое обслуживание одной ноды",
+          "Выберите ноду. После проверки двух остальных участников Ansible запретит автозапуск "
+          "PXC на выбранной ноде и остановит её сервис. Сам сервер останется включённым. "
+          "Для возврата ноды используйте пункт 8."),
+    "8": ("Восстановить ноду", "Вы выбираете ноду для возврата",
+          "Ansible проверит двух участников Primary и выбранную ноду, при необходимости "
+          "присоединит её к кластеру и проверит репликацию. Полная синхронизация (SST) "
+          "может перезаписать данные выбранной ноды."),
+    "9": ("Журнал событий", "Открытый инцидент и до 20 событий",
+          "Показывает локальную историю обслуживания, замены и восстановления с указанием "
+          "времени, ноды и этапа. Подключение к серверам не требуется."),
+    "10": ("Диагностика кластера", "Оценить состояние и найти отказ",
+           "Скрипт сопоставит состояние серверов и данные Galera. Покажет, здоров ли кластер, "
+           "нужно ли подождать, какая нода остановлена или что мешает восстановлению. "
+           "Сервисы не перезапускаются."),
+    "11": ("План восстановления (dry-run)", "Посмотреть действия без запуска",
+           "После диагностики покажет кандидата, две оставшиеся ноды, UUID кластера и риск SST. "
+           "При плановой остановке (пункт 7) используйте пункт 8. Если безопасного кандидата нет, план будет пустым. Тестовых записей и перезапусков не будет."),
+    "12": ("Восстановление с подтверждением", "Скрипт сам предложит одну ноду",
+           "После плановой остановки используйте пункт 8. Если одна нода остановилась вне обслуживания, "
+           "а две синхронизированы в одном Primary, скрипт предложит "
+           "восстановление. После согласия повторит диагностику, при сохранении условий запустит "
+           "восстановление и проверит репликацию. SST может перезаписать данные ноды."),
+    "13": ("Снять блокировку восстановления", "Разрешить повтор пункта 12 по ID",
+           "Убедитесь, что прошлое восстановление и синхронизация завершены. Ввод ID закрывает "
+           "локальный инцидент. Нода не запускается, режим обслуживания сохраняется."),
+    "0": ("Выход", "Закрыть меню, оставить кластер работать",
+          "Меню закрыто. Состояние серверов не изменилось."),
+}
+
+
 def select(values):
     print(f"""
 Tassadar · PXC · {values['cluster_id']}
 Inventory  {values['inventory']}
 SSH trust  {values['known_hosts']}
 Bundle     {values['bundle']}
-
-  1  Настройки                5  Состояние кластера
-  2  Подготовить образ        6  Проверить репликацию
-  3  Проверить серверы        7  Остановить ноду
-  4  Развернуть кластер       8  Восстановить ноду
-  9  Журнал событий          10  Диагностика кластера\n  0  Выход                   11  План восстановления (dry-run)\n                             12  Восстановление с подтверждением\n                             13  Закрыть инцидент
 """)
-    return input("Выберите операцию: ").strip()
+    for number, (title, hint, _) in OPTIONS.items():
+        print(f"{number:>2}  {title:<32}  {hint}")
+    return input("\nВыберите операцию: ").strip()
+
+
+def pause():
+    input("\nНажмите Enter, чтобы вернуться в меню… ")
 
 
 def interactive(run):
     while True:
         values = profile()
         choice = select(values)
+        if choice not in OPTIONS:
+            print("Выберите номер из списка.")
+            pause()
+            continue
+        title, _, detail = OPTIONS[choice]
+        print(f"\n{title}\n{fill(detail, width=76, break_long_words=False)}")
         if choice == "0":
             return
         if choice == "1":
             configure(values)
+            pause()
             continue
         if choice == "2":
-            if confirm("Скачать образ через skopeo на этот компьютер?"):
+            if confirm("Установить Ansible в .venv и проверить или скачать образ PXC?"):
                 result = subprocess.run(["bash", str(BASE / "prepare-bundle.sh"), str(values["bundle"])])
                 if result.returncode:
-                    print("Не удалось подготовить образ.", file=sys.stderr)
+                    print("Не удалось подготовить Ansible и образ PXC.", file=sys.stderr)
+                pause()
             continue
         op = {"3": "check", "4": "deploy", "5": "status", "6": "verify",
-              "7": "stop-node", "8": "recover", "9": "history", "10": "diagnose", "11": "recover-auto", "12": "recover-auto", "13": "close-incident"}.get(choice)
-        if not op:
-            print("Выберите номер из списка.")
-            continue
+              "7": "stop-node", "8": "recover", "9": "history", "10": "diagnose", "11": "recover-auto", "12": "recover-auto", "13": "close-incident"}[choice]
         args = [op, "--dry-run"] if choice == "11" else [op]
-        if op == "status" and confirm("Запросить пароль для SQL, если он не задан в окружении?"):
+        if op == "status" and request_sql_status():
             args.append("--with-sql")
         if op in {"deploy", "verify"} and not confirm(f"{op} включает тестовую запись в БД. Продолжить?"):
             continue
@@ -169,12 +246,80 @@ def interactive(run):
         try:
             run(args, values)
         except SystemExit as result:
-            if op in {"diagnose", "recover-auto", "close-incident"} and result.code == 3:
-                continue
-            if result.code:
+            # Code 3 already has a diagnostic, cancellation or safety message.
+            if not result.code:
+                if op != "status":
+                    print(f"{op}: команда выполнена.")
+            elif result.code != 3 or op not in {"diagnose", "recover-auto", "close-incident"}:
                 print(f"{op}: ошибка (код {result.code}).", file=sys.stderr)
+        pause()
+
+
+def print_table(headers, rows):
+    widths = [max(map(len, column)) for column in zip(headers, *rows)]
+    for row in (headers, ["─" * width for width in widths], *rows):
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+
+
+def print_status(snapshot, sql_requested):
+    nodes = sorted(snapshot["nodes"].items())
+    print(f"\nСерверы · {snapshot['cluster_id']}")
+    servers = []
+    for name, report in nodes:
+        ssh = {"reachable": "доступен", "unreachable": "нет связи"}.get(report.get("ssh"), "—")
+        if report.get("probe"):
+            ssh = "сбой проверки"
+        disk = report.get("storage", {}).get("state", "—")
+        servers.append((name, ssh, report.get("units", {}).get("pxc.service", "—"),
+                        report.get("container", {}).get("state", "—"),
+                        "отдельный" if disk == "separate_disk" else disk))
+    print_table(("Нода", "SSH", "pxc.service", "Контейнер", "Диск данных"), servers)
+
+    if sql_requested:
+        print("\nMySQL и Galera")
+        sql = [(name, report.get("sql", {})) for name, report in nodes]
+        states = {"ok": "OK", "auth_failed": "ошибка входа", "timeout": "таймаут",
+                  "query_failed": "ошибка запроса", "unavailable": "недоступен",
+                  "not_requested": "пропущен"}
+        rows = [(name, states.get(data.get("state"), data.get("state", "—")),
+                 data.get("wsrep_cluster_status", "—"), data.get("wsrep_cluster_size", "—"),
+                 data.get("wsrep_local_state_comment", "—")) for name, data in sql]
+        print_table(("Нода", "SQL", "Компонент", "Участников", "Синхронизация"), rows)
+
+        print()
+        for label, key in (("Кластер", "wsrep_cluster_name"), ("UUID", "wsrep_cluster_state_uuid"),
+                           ("Данные", "datadir")):
+            values = [(name, data.get(key)) for name, data in sql if data.get(key)]
+            if not values:
+                continue
+            if len(values) == len(nodes) and len({value for _, value in values}) == 1:
+                print(f"{label:<9} {values[0][1]}")
             else:
-                print(f"{op}: команда выполнена.")
+                for name, value in values:
+                    print(f"{label} · {name}  {value}")
+    else:
+        print("\nMySQL и Galera не проверялись. Для проверки выберите «да» в пункте 5.")
+
+    maintenance = snapshot.get("maintenance")
+    if maintenance:
+        print_maintenance(maintenance)
+    replacement = snapshot.get("last_replacement")
+    if replacement:
+        print(f"Замена · {replacement['node']} · {replacement['state']} · {replacement['phase']}")
+
+
+def print_maintenance(maintenance):
+    phases = {
+        "stop_requested": "запрошена остановка",
+        "stopped": "плановая остановка",
+        "stop_failed": "ошибка остановки",
+        "maintenance_expired": "срок обслуживания истёк",
+    }
+    phase = maintenance["phase"]
+    deadline = datetime.fromtimestamp(maintenance["until"]).astimezone()
+    print(f"Обслуживание · {maintenance['node']} · {phases.get(phase, phase)}")
+    print(f"Срок · {deadline:%d.%m.%Y %H:%M:%S %z} · автоматического запуска по таймеру нет.")
+    print(f"Для возврата {maintenance['node']} выберите пункт 8 (recover).")
 
 
 def print_diagnosis(report, maintenance):
@@ -186,9 +331,11 @@ def print_diagnosis(report, maintenance):
     }
     for node, state in report["nodes"].items():
         print(f"  {node}  {state}")
-    print(messages[report["decision"]], "(" + report["reason"] + ")")
-    if isinstance(maintenance, dict):
-        print("Обслуживание:", maintenance.get("node"), maintenance.get("phase"))
+    if report["reason"] in {"maintenance", "maintenance_expired"} and maintenance:
+        print("Во время обслуживания пункты 11 и 12 не предлагают восстановление.")
+        print_maintenance(maintenance)
+    else:
+        print(messages[report["decision"]], "(" + report["reason"] + ")")
     if report["candidate"]:
         print("Кандидат:", report["candidate"], "— восстановление не запускалось.")
 

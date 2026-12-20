@@ -100,7 +100,7 @@ def recover_auto(args, state, runner, inventory, known_hosts, temp):
             phase = "auto_failed"
             if timeout.is_file():
                 phase = "auto_timed_out"
-                print("Истекло время ожидания. Проверьте status перед повтором. SST не прерывался контроллером.")
+                print("Истекло время ожидания. Проверьте status перед повтором. Скрипт не прерывал SST.")
             return 1
         phase = "auto_verification_failed"
         if not unchanged():

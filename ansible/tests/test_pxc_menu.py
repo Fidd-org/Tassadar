@@ -1,6 +1,7 @@
 """Local CLI regression tests. No network or physical hosts."""
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -17,16 +18,75 @@ class MenuTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.dict(os.environ, {"PXC_ROOT_PASSWORD": ""}))
         self.path = self.root / "local/profile.json"
         self.enterContext(patch.object(menu, "PROFILE", self.path))
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
-        self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        self.errors = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
 
     def select(self, *answers):
         run = Mock()
-        with patch("builtins.input", side_effect=[*answers, "0"]):
+        with patch("builtins.input", side_effect=[*answers, "0"]), patch.object(menu, "pause"):
             menu.interactive(run)
         return [call.args[0] for call in run.call_args_list]
+
+    def test_missing_files_stay_visible_until_enter(self):
+        inv, keys = self.root / "inventory.yml", self.root / "known_hosts"
+        with patch.dict(menu.DEFAULTS, inventory=inv, known_hosts=keys), \
+             patch.object(controller.shutil, "which", return_value="/fixture"), \
+             patch.object(controller.subprocess, "run") as process:
+            for choice, answers in [("3", []), ("5", ["y"])]:
+                with self.subTest(choice=choice):
+                    self.errors.seek(0)
+                    self.errors.truncate()
+                    with patch("builtins.input", side_effect=[choice, *answers, "", "0"]) as read:
+                        menu.interactive(controller.command)
+                    self.assertIn("Нажмите Enter", read.call_args_list[-2].args[0])
+                    self.assertIn("Выберите операцию", read.call_args_list[-1].args[0])
+                    self.assertIn(str(inv), self.errors.getvalue())
+                    self.assertIn(str(keys), self.errors.getvalue())
+                    self.assertIn("ошибка (код 1)", self.errors.getvalue())
+            process.assert_not_called()
+
+    def test_pause_after_report_success_and_blocked_diagnosis(self):
+        for choice, outcome in [("9", None), ("3", SystemExit(0)), ("10", SystemExit(3))]:
+            with self.subTest(choice=choice), patch("builtins.input", side_effect=[choice, "", "0"]) as read:
+                menu.interactive(Mock(side_effect=outcome))
+                self.assertIn("Нажмите Enter", read.call_args_list[1].args[0])
+                self.assertNotIn("ошибка", self.errors.getvalue())
+
+    def test_direct_command_only_reports_the_missing_file_without_pausing(self):
+        inv, keys = self.root / "inventory.yml", self.root / "known_hosts"
+        inv.touch()
+        with patch.object(controller.shutil, "which", return_value="/fixture"), \
+             patch("builtins.input", side_effect=AssertionError), self.assertRaises(SystemExit) as result:
+            controller.command(["check", str(inv), "--known-hosts", str(keys)])
+        self.assertEqual(result.exception.code, 1)
+        self.assertIn(str(keys), self.errors.getvalue())
+        self.assertNotIn(str(inv), self.errors.getvalue())
+
+    def test_menu_explains_every_choice_including_exit(self):
+        self.assertEqual(self.select(), [])
+        lines = self.output.getvalue().splitlines()
+        for number in range(14):
+            prefix = f"{number:>2}  "
+            line, = [line for line in lines if line.startswith(prefix)]
+            title, hint = line[len(prefix):].split("  ", 1)
+            self.assertTrue(title.strip() and hint.strip())
+            self.assertLessEqual(len(line), 80)
+
+    def test_recovery_explains_overwrite_before_target_and_consent(self):
+        answers = iter(("8", "2", "нет", "0"))
+
+        def answer(prompt):
+            if prompt.startswith("Нода"):
+                self.assertIn("может перезаписать", " ".join(self.output.getvalue().split()))
+            return next(answers)
+
+        run = Mock()
+        with patch("builtins.input", side_effect=answer):
+            menu.interactive(run)
+        run.assert_not_called()
 
     def test_profile_roundtrip_no_authorizations(self):
         self.select("1", "inventory.yml", "", "", "id.pub", "lab", "да", "7", "2", "y")
@@ -70,6 +130,7 @@ class MenuTests(unittest.TestCase):
 
     def test_close_incident_is_separate_from_recovery(self):
         self.assertEqual(self.select("13"), [["close-incident"]])
+        self.assertIn("13  Снять блокировку восстановления", self.output.getvalue())
         with patch.object(sys.stdin, "isatty", return_value=False), self.assertRaises(SystemExit) as result:
             controller.command(["close-incident"])
         self.assertEqual(result.exception.code, 2)
@@ -77,6 +138,30 @@ class MenuTests(unittest.TestCase):
     def test_menu_commands(self):
         self.assertEqual(self.select("3", "4", "y", "5", "y", "5", "", "6", "y", "9"),
                          [["check"], ["deploy"], ["status", "--with-sql"], ["status"], ["verify"], ["history"]])
+
+    def test_confirm_accepts_both_languages_and_defaults_to_no(self):
+        for answer in ("y", "Y", "Yes", "д", "ДА", " Да "):
+            with self.subTest(answer=answer), patch("builtins.input", return_value=answer) as read:
+                self.assertTrue(menu.confirm("Продолжить?"))
+                self.assertIn("y/N", read.call_args.args[0])
+                self.assertIn("да/нет", read.call_args.args[0])
+        for answer in ("", "N", "n", "No", "н", "НЕТ"):
+            with self.subTest(answer=answer), patch("builtins.input", return_value=answer):
+                self.assertFalse(menu.confirm("Продолжить?"))
+
+    def test_ambiguous_answer_does_not_authorize_stop(self):
+        self.assertEqual(self.select("7", "1", "у", ""), [])
+        self.assertIn("y/yes", self.output.getvalue())
+
+    def test_status_reprompts_on_unrecognized_answer(self):
+        self.assertEqual(self.select("5", "у", "да"), [["status", "--with-sql"]])
+        self.assertIn("Введите «да» или «нет»", self.output.getvalue())
+        self.assertEqual(self.select("5", "нет"), [["status"]])
+
+    def test_status_with_environment_password_does_not_prompt(self):
+        with patch.dict(os.environ, {"PXC_ROOT_PASSWORD": "fixture"}):
+            self.assertEqual(self.select("5"), [["status", "--with-sql"]])
+        self.assertNotIn("fixture", self.output.getvalue())
 
     def test_reject_profile_with_extra_fields(self):
         self.path.parent.mkdir()

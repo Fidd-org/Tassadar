@@ -19,6 +19,24 @@
         tasks_from: credentials
         public: true
   tasks:
+    - name: Read the rootless PXC service state before SQL checks
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, pxc.service]
+      register: pxc_verify_unit
+      changed_when: false
+      failed_when: false
+
+    - name: Require all three PXC services before testing replication
+      ansible.builtin.assert:
+        that:
+          - pxc_verify_unit.rc == 0
+          - pxc_verify_unit.stdout | trim == 'active'
+        fail_msg: >-
+          Для проверки репликации нужны три активные ноды.
+          {{ inventory_hostname }} — pxc.service {{ pxc_verify_unit.stdout | trim | default('unknown', true) }}.
+          Тестовые записи не выполнялись. Проверьте состояние в пункте 5.
+          Если ноду остановили через пункт 7, верните её через пункт 8 и повторите пункт 6.
+
     - name: Verify identity, health and data replication using the shared tests
       ansible.builtin.import_role:
         name: pxc_verify
