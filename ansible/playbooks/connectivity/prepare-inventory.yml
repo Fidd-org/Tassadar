@@ -138,12 +138,11 @@
       ansible.builtin.set_fact:
         inventory_bastion_port: "{{ inventory_bastion_port | int }}"
 
-    - name: Validate PXC inventory names
+    - name: Require the three PXC nodes provisioned by OpenTofu
       ansible.builtin.assert:
         that:
-          - item is match('^pxc-[1-9][0-9]*$')
-        fail_msg: PXC names must have the form pxc-1, pxc-2, and so on.
-      loop: "{{ inventory_pxc_hosts.keys() | list }}"
+          - inventory_pxc_hosts.keys() | list | sort == ['pxc-1', 'pxc-2', 'pxc-3']
+        fail_msg: Expected exactly pxc-1, pxc-2 and pxc-3 in pxc_private_ips.
 
     - name: Collect the addresses used by SSH
       ansible.builtin.set_fact:

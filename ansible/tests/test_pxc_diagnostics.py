@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offline.diagnostics import diagnose, recovery_plan
+from pxc_diagnostics import diagnose_cluster
 from test_pxc_offline_operations import member, UUID
 import controller
 
@@ -28,6 +29,35 @@ def snapshot(stopped=None):
             node["units"]["pxc.service"] = "failed"
         nodes[name] = node
     return {"schema": 1, "nodes": nodes, "maintenance": None, "last_replacement": None}
+
+
+class SharedDecisionTests(unittest.TestCase):
+    def test_platform_independent_decisions(self):
+        # The adapter supplies a validated state, independent of Podman/systemd fields.
+        for states, size, decision, reason in [
+            (("synced", "synced", "synced"), 3, "healthy", "primary_synced"),
+            (("synced", "stopped", "synced"), 2, "candidate", "one_stopped_two_synced"),
+            (("synced", "stopped", "synced"), 3, "blocked", "inconsistent_membership"),
+            (("stopped", "stopped", "synced"), 1, "blocked", "insufficient_members"),
+            (("synced", "ssh_unreachable", "synced"), 2, "blocked", "check_nodes"),
+            (("synced", "syncing", "synced"), 3, "wait", "transition_in_progress"),
+        ]:
+            with self.subTest(states=states, size=size):
+                nodes = {}
+                for i, state in enumerate(states, 1):
+                    nodes[f"pxc-{i}"] = {
+                        "observed": state, "expected_cluster_name": "test",
+                        "container": {"state": "absent"} if state == "stopped" else
+                                     {"state": "running", "image_id": "sha256:" + "a" * 64},
+                        "sql": {} if state == "stopped" else
+                               {"wsrep_cluster_state_uuid": UUID, "wsrep_cluster_size": str(size)},
+                    }
+                report = diagnose_cluster(
+                    {"schema": 1, "nodes": nodes, "maintenance": None, "last_replacement": None},
+                    node_state=lambda name, node: node["observed"],
+                )
+                self.assertEqual((report["decision"], report["reason"]), (decision, reason))
+                self.assertEqual(report["candidate"], "pxc-2" if decision == "candidate" else None)
 
 
 class DiagnosticsTests(unittest.TestCase):

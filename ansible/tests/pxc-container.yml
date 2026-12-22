@@ -1,5 +1,31 @@
 ---
 # Local probe fixtures only: does not install software, access disks or start PXC.
+- name: Validate shipped PXC defaults before testing synthetic overrides
+  hosts: pxc
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load production settings without installing an engine
+      ansible.builtin.import_role:
+        name: pxc_config
+        public: true
+
+    - name: Model the supported VM platform
+      ansible.builtin.set_fact:
+        ansible_facts:
+          distribution: Ubuntu
+          distribution_version: '24.04'
+          architecture: x86_64
+          user_id: root
+
+    - name: Check both engines with production CLI, mounts and per-node device paths
+      ansible.builtin.include_tasks: ../roles/pxc_container/tasks/contract.yml
+      vars:
+        pxc_container_engine: "{{ fixture_engine }}"
+      loop: [podman, docker]
+      loop_control:
+        loop_var: fixture_engine
+
 - name: Test PXC deployment classification using the production classifier
   hosts: pxc
   connection: local
@@ -199,6 +225,10 @@
         - {name: refuse-wrong-release, accepted: false, facts: {distribution_version: '22.04'}}
         - {name: refuse-arm, accepted: false, facts: {architecture: aarch64}}
         - {name: refuse-floating-tag, accepted: false, image: 'docker.io/percona/percona-xtradb-cluster:8.0'}
+        - {name: refuse-unreviewed-repository, accepted: false, image: "{{ pxc_contract_image_fixture | replace('docker.io/', 'example.invalid/') }}"}
+        - {name: refuse-truncated-digest, accepted: false, image: "{{ pxc_contract_image_fixture[:-1] }}"}
+        - {name: refuse-wrong-filesystem, accepted: false, filesystem: xfs}
+        - {name: refuse-wrong-sst, accepted: false, sst: rsync}
         - {name: refuse-root-container, accepted: false, uid: 0}
         - {name: refuse-crun, accepted: false, runtime: crun}
         - {name: refuse-major-upgrade, accepted: false, version: '8.4.0'}

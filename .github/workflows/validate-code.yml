@@ -49,13 +49,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Ansible runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          ansible_venv="$RUNNER_TEMP/tassadar-validation-venv"
-          python3 -m venv "$ansible_venv"
-          "$ansible_venv/bin/python" -m pip install --disable-pip-version-check -r ansible/requirements.txt
-          echo "$ansible_venv/bin" >> "$GITHUB_PATH"
+        run: bash .github/scripts/install-validation-ansible.sh
 
       - name: Parse all Ansible YAML and check playbook syntax
         run: bash .github/scripts/validate-ansible.sh
@@ -67,6 +61,25 @@ jobs:
           fixture_inventory="$RUNNER_TEMP/tassadar-pxc-fixture.ini"
           printf '[pxc]\npxc-1 ansible_connection=local\npxc-2 ansible_connection=local\npxc-3 ansible_connection=local\n' > "$fixture_inventory"
           ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook -i "$fixture_inventory" ansible/tests/pxc-container.yml
+
+  controller:
+    name: SSH, inventory and PXC decisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out Tassadar
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Ansible runtime
+        run: bash .github/scripts/install-validation-ansible.sh
+
+      - name: Test SSH and inventory with temporary keys and simulated state
+        run: python3 .github/tests/test_controller.py
+
+      - name: Test PXC candidate selection and recovery blockers
+        run: python3 -m unittest discover -s ansible/tests -p 'test_pxc_diagnostics.py' -v
 
   shellcheck:
     name: ShellCheck analysis

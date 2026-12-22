@@ -14,9 +14,9 @@
     pxc_container_log_args: "{{ ['--tmpfs=/var/log/mysql:rw,mode=0750,uid=1001,gid=1001'] if pxc_contract_case.engine | default('podman') == 'docker' else ['--mount=type=tmpfs,destination=/var/log/mysql,tmpfs-mode=0750,U=true'] }}"
     pxc_mysql_datadir: "{{ pxc_contract_case.datadir | default('/var/lib/mysql') }}"
     pxc_data_device: "{{ pxc_contract_case.device | default('/dev/disk/by-id/scsi-0DO_Volume_pxc-1-data') }}"
-    pxc_data_filesystem: ext4
+    pxc_data_filesystem: "{{ pxc_contract_case.filesystem | default('ext4') }}"
     pxc_provider: "{{ pxc_contract_case.provider | default('/usr/lib64/galera4/libgalera_smm.so') }}"
-    pxc_sst_method: xtrabackup-v2
+    pxc_sst_method: "{{ pxc_contract_case.sst | default('xtrabackup-v2') }}"
     pxc_mysql_client: /usr/local/bin/tassadar-pxc-mysql
     pxc_service: "{{ pxc_contract_case.service | default('pxc.service') }}"
     pxc_bootstrap_service: pxc-bootstrap.service

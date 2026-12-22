@@ -130,10 +130,21 @@ No manual IP addresses or `ANSIBLE_KNOWN_HOSTS` Secret are required.
 
 `Validate code` runs on pull requests, pushes to `master`, and as a required
 reusable workflow before infrastructure `apply`. Apply uses the same commit
-and starts only after all seven validation jobs succeed. Plan, check and destroy
-remain available without this gate. It checks OpenTofu
-format/configuration, parses Ansible source YAML, syntax-checks playbooks and
-runs 70 PXC deployment, inspection, engine and image/input regressions using local probe fixtures.
+and starts only after all eight validation jobs succeed. Plan, check and destroy
+remain available without this gate.
+
+The Ansible job parses YAML, checks playbook syntax and tests deployment guards
+against local fixtures. It loads the production defaults for Docker and Podman
+on a simulated Ubuntu platform. The legacy native package installer is outside
+the container deployment path.
+
+A parallel job checks SSH key matching, file permissions, bastion routing and
+inventory generation using temporary keys and simulated OpenTofu outputs.
+Inventory requires exactly `pxc-1`, `pxc-2` and `pxc-3`. The job also tests
+[shared PXC decision rules](ansible/pxc_diagnostics.py) against simulated node
+states. Cloud recovery still requires manual node selection.
+
+OpenTofu validation checks formatting, configuration and plan safety.
 ShellCheck analyzes shell scripts; Actionlint checks workflows and inline shell;
 Zizmor checks workflow security offline. Gitleaks scans committed history for
 secrets; Trivy checks public Terraform configuration. Each has a separate job.
@@ -176,6 +187,8 @@ To repeat locally with OpenTofu and the pinned Ansible runtime installed:
 ```bash
 bash .github/scripts/validate-opentofu.sh
 bash .github/scripts/validate-ansible.sh
+python3 .github/tests/test_controller.py
+python3 -m unittest discover -s ansible/tests -p 'test_pxc_diagnostics.py' -v
 ```
 
 Analyzer versions, official release URLs and SHA256 values are pinned together
